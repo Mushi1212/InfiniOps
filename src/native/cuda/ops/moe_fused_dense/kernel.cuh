@@ -105,6 +105,25 @@ __global__ void FillPrefillBiasKernel(T* gate_up, T* expert_out, const T* bias1,
 }
 
 // SwiGLU activation: out = up * silu(gate), where silu(x) = x / (1 + exp(-x)).
+// GeGLU (gelu_pytorch_tanh) activation: out = up * gelu_tanh(gate),
+// aligned with vLLM fused_experts(activation="gelu_pytorch_tanh" / "geglu").
+template <Device::Type kDev, typename T>
+__global__ void GegluTanhKernel(const T* gate_up, T* activated, int rows,
+                                int intermediate_size) {
+  int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= rows * intermediate_size) return;
+  int row = idx / intermediate_size;
+  int col = idx % intermediate_size;
+  const T* base = gate_up + static_cast<size_t>(row) * intermediate_size * 2;
+  float gate = Caster<kDev>::template Cast<float>(base[col]);
+  float up = Caster<kDev>::template Cast<float>(base[intermediate_size + col]);
+  constexpr float kSqrt2OverPi = 0.7978845608028654f;
+  constexpr float kCoeff = 0.044715f;
+  float inner = kSqrt2OverPi * (gate + kCoeff * gate * gate * gate);
+  float gelu = 0.5f * gate * (1.0f + tanhf(inner));
+  activated[idx] = Caster<kDev>::template Cast<T>(up * gelu);
+}
+
 template <Device::Type kDev, typename T>
 __global__ void SwigluKernel(const T* gate_up, T* activated, int rows,
                              int intermediate_size) {

@@ -1,5 +1,7 @@
 #pragma once
+#include <cassert>
 #include <optional>
+#include <string>
 
 #include "base/moe_compute_common.h"
 namespace infini::ops {
@@ -10,12 +12,17 @@ class MoeFusedDense : public Operator<MoeFusedDense> {
                 const Tensor sorted, const Tensor experts, const Tensor total,
                 size_t block_size,
                 const std::optional<Tensor> bias1 = std::nullopt,
-                const std::optional<Tensor> bias2 = std::nullopt)
+                const std::optional<Tensor> bias2 = std::nullopt,
+                const std::string activation = "silu")
       : metadata_{output, hidden, w13,     w2,   weights,
                   ids,    sorted, experts, total},
         block_size_(block_size),
         bias1_(bias1),
-        bias2_(bias2) {
+        bias2_(bias2),
+        activation_(activation) {
+    assert(
+        IsSupportedActivation(activation_) &&
+        "MoeFusedDense activation must be silu, gelu_pytorch_tanh, or geglu");
     Validate(output, hidden, w13, w2, weights, ids, sorted, experts, total,
              block_size, bias1, bias2);
   }
@@ -24,7 +31,11 @@ class MoeFusedDense : public Operator<MoeFusedDense> {
                        const Tensor sorted, const Tensor experts,
                        const Tensor total, size_t block_size,
                        const std::optional<Tensor> bias1 = std::nullopt,
-                       const std::optional<Tensor> bias2 = std::nullopt) {
+                       const std::optional<Tensor> bias2 = std::nullopt,
+                       const std::string activation = "silu") {
+    if (!IsSupportedActivation(activation)) {
+      return false;
+    }
     try {
       Validate(output, hidden, w13, w2, weights, ids, sorted, experts, total,
                block_size, bias1, bias2);
@@ -33,19 +44,24 @@ class MoeFusedDense : public Operator<MoeFusedDense> {
       return false;
     }
   }
-  virtual void operator()(
-      Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2,
-      const Tensor weights, const Tensor ids, const Tensor sorted,
-      const Tensor experts, const Tensor total, size_t block_size,
-      const std::optional<Tensor> bias1 = std::nullopt,
-      const std::optional<Tensor> bias2 = std::nullopt) const = 0;
+  virtual void operator()(Tensor output, const Tensor hidden, const Tensor w13,
+                          const Tensor w2, const Tensor weights,
+                          const Tensor ids, const Tensor sorted,
+                          const Tensor experts, const Tensor total,
+                          size_t block_size,
+                          const std::optional<Tensor> bias1 = std::nullopt,
+                          const std::optional<Tensor> bias2 = std::nullopt,
+                          const std::string activation = "silu") const = 0;
 
  protected:
   void Invocation(Tensor output, const Tensor hidden, const Tensor w13,
                   const Tensor w2, const Tensor weights, const Tensor ids,
                   const Tensor sorted, const Tensor experts, const Tensor total,
                   size_t block_size, const std::optional<Tensor> bias1,
-                  const std::optional<Tensor> bias2) const {
+                  const std::optional<Tensor> bias2,
+                  const std::string& activation = "silu") const {
+    assert(activation == activation_ &&
+           "MoeFusedDense activation changed after descriptor creation");
     moe_detail::Require(block_size == block_size_);
     moe_detail::Same(metadata_, {output, hidden, w13, w2, weights, ids, sorted,
                                  experts, total});
@@ -114,6 +130,11 @@ class MoeFusedDense : public Operator<MoeFusedDense> {
   }
   std::vector<Tensor> metadata_;
   size_t block_size_;
+  static bool IsSupportedActivation(const std::string& activation) {
+    return activation == "silu" || activation == "gelu_pytorch_tanh" ||
+           activation == "geglu";
+  }
   std::optional<Tensor> bias1_, bias2_;
+  std::string activation_;
 };
 }  // namespace infini::ops

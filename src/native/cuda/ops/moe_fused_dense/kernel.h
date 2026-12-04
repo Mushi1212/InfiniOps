@@ -37,7 +37,8 @@ class CudaMoeFusedDense : public MoeFusedDense {
                     const Tensor expert_ids,
                     const Tensor num_tokens_post_padded, size_t block_size,
                     const std::optional<Tensor> bias1 = std::nullopt,
-                    const std::optional<Tensor> bias2 = std::nullopt)
+                    const std::optional<Tensor> bias2 = std::nullopt,
+                    const std::string activation = "silu")
       : MoeFusedDense{output,
                       hidden_states,
                       w13,
@@ -49,7 +50,8 @@ class CudaMoeFusedDense : public MoeFusedDense {
                       num_tokens_post_padded,
                       block_size,
                       bias1,
-                      bias2} {
+                      bias2,
+                      activation} {
     moe_detail::Require(
         hidden_states.IsContiguous() && w13.IsContiguous() &&
         w2.IsContiguous() && topk_weights.IsContiguous() &&
@@ -97,9 +99,11 @@ class CudaMoeFusedDense : public MoeFusedDense {
                   const Tensor sorted_token_ids, const Tensor expert_ids,
                   const Tensor num_tokens_post_padded, size_t block_size,
                   const std::optional<Tensor> bias1,
-                  const std::optional<Tensor> bias2) const override {
+                  const std::optional<Tensor> bias2,
+                  const std::string activation) const override {
     Invocation(output, hidden_states, w13, w2, weights, ids, sorted_token_ids,
-               expert_ids, num_tokens_post_padded, block_size, bias1, bias2);
+               expert_ids, num_tokens_post_padded, block_size, bias1, bias2,
+               activation);
 
     const int num_tokens = static_cast<int>(hidden_states.size(0));
     const int hidden_size = static_cast<int>(hidden_states.size(1));
@@ -253,17 +257,28 @@ class CudaMoeFusedDense : public MoeFusedDense {
       }
     }
 
+    const bool use_geglu =
+        (activation == "gelu_pytorch_tanh" || activation == "geglu");
     DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
         {static_cast<int64_t>(hidden_states.dtype())},
         [&](auto type_tag) {
           using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
-          moe_fused_dense_detail::SwigluKernel<Backend::kDeviceType, T>
-              <<<num_tokens_padded * intermediate_size / 256 + 1, 256, 0,
-                 stream>>>(reinterpret_cast<const T*>(gate_up),
-                           reinterpret_cast<T*>(activated), num_tokens_padded,
-                           intermediate_size);
+          const int grid = num_tokens_padded * intermediate_size / 256 + 1;
+          if (use_geglu) {
+            moe_fused_dense_detail::GegluTanhKernel<Backend::kDeviceType, T>
+                <<<grid, 256, 0, stream>>>(reinterpret_cast<const T*>(gate_up),
+                                           reinterpret_cast<T*>(activated),
+                                           num_tokens_padded,
+                                           intermediate_size);
+          } else {
+            moe_fused_dense_detail::SwigluKernel<Backend::kDeviceType, T>
+                <<<grid, 256, 0, stream>>>(reinterpret_cast<const T*>(gate_up),
+                                           reinterpret_cast<T*>(activated),
+                                           num_tokens_padded,
+                                           intermediate_size);
+          }
         },
-        "CudaMoeFusedDense::Swiglu");
+        "CudaMoeFusedDense::Activation");
 
     // GEMM2: expert_out (m x H) = w2^T (H x I) @ activated^T.
     // w2 is col-major, dimensions (I, H) -> OP_T with lda = I.
