@@ -1,14 +1,22 @@
 import itertools
+import sys
+from pathlib import Path
 
 import ninetoothed
 import ninetoothed.language as ntl
 from ninetoothed import Tensor
 
+_NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+if _NINETOOTHED_DIR not in sys.path:
+    sys.path.insert(0, _NINETOOTHED_DIR)
+
+from target_config import softmax_num_warps  # noqa: E402
+
 _DTYPES = ("float32", "float16", "bfloat16")
 _BUCKETS = (
-    (0, 1024, 1),
-    (1, 2048, 1),
-    (2, 4096, 2),
+    (0, 1024, softmax_num_warps(1024)),
+    (1, 2048, softmax_num_warps(2048)),
+    (2, 4096, softmax_num_warps(4096)),
 )
 
 _CONFIGS = tuple(

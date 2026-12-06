@@ -1,11 +1,20 @@
+import sys
+from pathlib import Path
+
 import ninetoothed
 import ninetoothed.language as ntl
 from ninetoothed import Tensor
 
+_NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+if _NINETOOTHED_DIR not in sys.path:
+    sys.path.insert(0, _NINETOOTHED_DIR)
+
+from target_config import conv2d_schedule  # noqa: E402
+
 _DTYPES = ("float32", "float16", "bfloat16")
-_BLOCK_SIZE_M = 64
-_BLOCK_SIZE_N = 64
-_BLOCK_SIZE_K = 32
+_BLOCK_SIZE_M, _BLOCK_SIZE_N, _BLOCK_SIZE_K, _NUM_WARPS, _NUM_STAGES = (
+    conv2d_schedule()
+)
 
 _CONFIGS = tuple(
     (
@@ -16,7 +25,7 @@ _CONFIGS = tuple(
             "block_size_n": _BLOCK_SIZE_N,
             "block_size_k": _BLOCK_SIZE_K,
         },
-        {},
+        {"num_warps": _NUM_WARPS, "num_stages": _NUM_STAGES},
     )
     for name in _DTYPES
 )
