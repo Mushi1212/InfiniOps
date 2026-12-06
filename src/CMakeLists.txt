@@ -213,6 +213,10 @@ if(WITH_NINETOOTHED)
     set(_ninetoothed_generator_args
         "${PROJECT_SOURCE_DIR}/scripts/generate_ninetoothed_ops.py"
         --output-dir "${_ninetoothed_output_dir}")
+    if(INFINI_OPS_NINETOOTHED_OPS)
+        string(REPLACE "," ";" _ninetoothed_ops_list "${INFINI_OPS_NINETOOTHED_OPS}")
+        list(APPEND _ninetoothed_generator_args --ops ${_ninetoothed_ops_list})
+    endif()
 
     execute_process(
         COMMAND "${_ninetoothed_python}" ${_ninetoothed_generator_args}

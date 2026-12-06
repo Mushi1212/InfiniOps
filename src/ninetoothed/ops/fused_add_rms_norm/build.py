@@ -3,7 +3,7 @@ import itertools
 import ninetoothed
 import ninetoothed.language as ntl
 
-_BLOCK_SIZE = 1024
+_BLOCK_SIZE = 4096
 
 _DTYPES = ("float32", "float16", "bfloat16")
 
@@ -51,8 +51,10 @@ def premake(ndim, dtype=None, block_size=None):
         summed = input_f32 + residual_f32
         rounded_sum = ntl.cast(summed, residual.dtype)
         normalized = ntl.cast(rounded_sum, ntl.float32)
+        eps_f32 = ntl.cast(eps, ntl.float32)
+        n_f32 = ntl.cast(num_normalized_elements, ntl.float32)
         scale = ntl.rsqrt(
-            ntl.sum(normalized * normalized) / num_normalized_elements + eps
+            ntl.sum(normalized * normalized) / n_f32 + eps_f32
         )
         residual = rounded_sum
         weight_multiplier = ntl.cast(has_weight, ntl.float32)
