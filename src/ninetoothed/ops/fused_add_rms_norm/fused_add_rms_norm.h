@@ -68,11 +68,12 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
     ninetoothed::Tensor num_normalized_elements_tensor(
         num_normalized_elements, empty_shape, empty_strides);
 
+    const int bucket = (num_normalized_elements <= 1024) ? 0 : 1;
     auto result = launch_infini_ops_ninetoothed_fused_add_rms_norm(
         static_cast<NineToothedStream>(stream_), input_tensor, residual_tensor,
         weight_tensor, has_weight_tensor, eps_tensor,
         num_normalized_elements_tensor, static_cast<int>(input.ndim()),
-        dtype_index);
+        dtype_index, bucket);
     assert(result == 0 && "NineToothed `FusedAddRmsNorm` launch failed");
   }
 };
