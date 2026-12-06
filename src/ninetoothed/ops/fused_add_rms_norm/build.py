@@ -17,7 +17,7 @@ _CONFIGS = tuple(
             "dtype": dtype,
             "block_size": _BLOCK_SIZE,
         },
-        {},
+        {"num_warps": 8},
     )
     for ndim, dtype in itertools.product(
         _DEFAULT_NDIMS,
