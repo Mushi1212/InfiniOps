@@ -41,9 +41,18 @@ class Operator<Gemm, Device::Type::kAscend> : public Gemm {
     // cache slices), CANN's 3D Baddbmm/BatchMatMul inserts an expensive
     // AsStrided copy on every call. Unrolling into 2D slices avoids AsStrided
     // completely while preserving exact FP32 alpha scaling via Addmm/Matmul.
+    uint64_t non_contig_bytes = 0;
+    if (!a.IsContiguous()) non_contig_bytes += a.numel() * a.element_size();
+    if (!b.IsContiguous()) non_contig_bytes += b.numel() * b.element_size();
+    if (!y.IsContiguous()) non_contig_bytes += y.numel() * y.element_size();
+    // For batch_count > 4, sequential 2D launch overhead only pays off once
+    // avoided AsStrided copy volume exceeds ~128 KiB per extra batch slice.
+    const uint64_t min_copy_bytes =
+        batch_count_ > 4 ? (batch_count_ - 4) * (128ULL * 1024ULL) : 0ULL;
+
     if (batched_ && batch_count_ <= 8 && a.ndim() == 3 && b.ndim() == 3 &&
-        y.ndim() == 3 &&
-        (!a.IsContiguous() || !b.IsContiguous() || !y.IsContiguous()) &&
+        y.ndim() == 3 && non_contig_bytes > 0 &&
+        non_contig_bytes >= min_copy_bytes &&
         Is2DSliceContiguous(a) && Is2DSliceContiguous(b) &&
         Is2DSliceContiguous(y)) {
       use_2d_slice_loop_ = true;
