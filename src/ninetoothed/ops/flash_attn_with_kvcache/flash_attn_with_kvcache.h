@@ -1,0 +1,220 @@
+#ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
+#define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
+
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+#include "base/flash_attn_with_kvcache.h"
+#include "flash_attn_with_kvcache/infini_ops_ninetoothed_flash_attn_with_kvcache.h"
+#include "operator.h"
+
+namespace infini::ops {
+
+template <Device::Type device_type>
+class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
+ public:
+  template <typename Lengths>
+  static bool supports(const Tensor q, Tensor k_cache, Tensor v_cache,
+                       const std::optional<Tensor> k,
+                       const std::optional<Tensor> v,
+                       const std::optional<Tensor> rotary_cos,
+                       const std::optional<Tensor> rotary_sin,
+                       const Lengths cache_seqlens,
+                       const std::optional<Tensor> cache_batch_idx,
+                       const std::optional<Tensor> cache_leftpad,
+                       const std::optional<Tensor> block_table,
+                       const std::optional<Tensor> alibi_slopes,
+                       const std::optional<double> softmax_scale,
+                       const bool causal,
+                       const std::vector<int64_t> window_size,
+                       const double softcap, const bool rotary_interleaved,
+                       const int64_t num_splits, const bool return_softmax_lse,
+                       Tensor out, std::optional<Tensor> softmax_lse) {
+    if (!FlashAttnWithKvcache::supports(
+            q, k_cache, v_cache, k, v, rotary_cos, rotary_sin, cache_seqlens,
+            cache_batch_idx, cache_leftpad, block_table, alibi_slopes,
+            softmax_scale, causal, window_size, softcap, rotary_interleaved,
+            num_splits, return_softmax_lse, out, softmax_lse)) {
+      return false;
+    }
+    if constexpr (std::is_convertible_v<Lengths, int64_t>) {
+      return false;
+    } else {
+      if (!cache_seqlens.has_value() ||
+          cache_seqlens->dtype() != DataType::kInt32 ||
+          cache_seqlens->ndim() != 1 || !cache_seqlens->IsContiguous()) {
+        return false;
+      }
+    }
+    if (q.size(1) != 1) return false;
+    if (k.has_value() || v.has_value() || rotary_cos.has_value() ||
+        rotary_sin.has_value() || cache_batch_idx.has_value() ||
+        cache_leftpad.has_value() || alibi_slopes.has_value() ||
+        softmax_lse.has_value() || return_softmax_lse) {
+      return false;
+    }
+    if (window_size.size() != 2 || window_size[0] != -1 ||
+        window_size[1] != -1 || softcap != 0.0 || num_splits != 0) {
+      return false;
+    }
+    const auto d = q.size(3);
+    if ((d != 64 && d != 128) || k_cache.size(3) != d || v_cache.size(3) != d) {
+      return false;
+    }
+    if (q.strides()[3] != 1 || k_cache.strides()[3] != 1 ||
+        v_cache.strides()[3] != 1 || out.strides()[3] != 1) {
+      return false;
+    }
+    if (q.size(2) % k_cache.size(2) != 0) return false;
+    if (block_table.has_value()) {
+      if (block_table->ndim() != 2 || block_table->size(1) != 1 ||
+          block_table->dtype() != DataType::kInt32 ||
+          !block_table->IsContiguous()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool supports(const Tensor, Tensor, Tensor, Tensor) { return false; }
+
+  NineToothedFlashAttnWithKvcache(const Tensor q, Tensor k_cache,
+                                  Tensor v_cache, Tensor out)
+      : FlashAttnWithKvcache(q, k_cache, v_cache, out) {}
+
+  NineToothedFlashAttnWithKvcache(
+      const Tensor q, Tensor k_cache, Tensor v_cache,
+      const std::optional<Tensor> k, const std::optional<Tensor> v,
+      const std::optional<Tensor> rotary_cos,
+      const std::optional<Tensor> rotary_sin, const int64_t cache_seqlens,
+      const std::optional<Tensor> cache_batch_idx,
+      const std::optional<Tensor> cache_leftpad,
+      const std::optional<Tensor> block_table,
+      const std::optional<Tensor> alibi_slopes,
+      const std::optional<double> softmax_scale, const bool causal,
+      const std::vector<int64_t> window_size, const double softcap,
+      const bool rotary_interleaved, const int64_t num_splits,
+      const bool return_softmax_lse, Tensor out,
+      std::optional<Tensor> softmax_lse)
+      : FlashAttnWithKvcache(q, k_cache, v_cache, k, v, rotary_cos, rotary_sin,
+                             cache_seqlens, cache_batch_idx, cache_leftpad,
+                             block_table, alibi_slopes, softmax_scale, causal,
+                             window_size, softcap, rotary_interleaved,
+                             num_splits, return_softmax_lse, out, softmax_lse) {
+  }
+
+  NineToothedFlashAttnWithKvcache(
+      const Tensor q, Tensor k_cache, Tensor v_cache,
+      const std::optional<Tensor> k, const std::optional<Tensor> v,
+      const std::optional<Tensor> rotary_cos,
+      const std::optional<Tensor> rotary_sin,
+      const std::optional<Tensor> cache_seqlens,
+      const std::optional<Tensor> cache_batch_idx,
+      const std::optional<Tensor> cache_leftpad,
+      const std::optional<Tensor> block_table,
+      const std::optional<Tensor> alibi_slopes,
+      const std::optional<double> softmax_scale, const bool causal,
+      const std::vector<int64_t> window_size, const double softcap,
+      const bool rotary_interleaved, const int64_t num_splits,
+      const bool return_softmax_lse, Tensor out,
+      std::optional<Tensor> softmax_lse)
+      : FlashAttnWithKvcache(q, k_cache, v_cache, k, v, rotary_cos, rotary_sin,
+                             cache_seqlens, cache_batch_idx, cache_leftpad,
+                             block_table, alibi_slopes, softmax_scale, causal,
+                             window_size, softcap, rotary_interleaved,
+                             num_splits, return_softmax_lse, out, softmax_lse) {
+  }
+
+  using FlashAttnWithKvcache::operator();
+
+  bool capture_safe() const override { return true; }
+
+  void operator()(const Tensor, Tensor, Tensor, const std::optional<Tensor>,
+                  const std::optional<Tensor>, const std::optional<Tensor>,
+                  const std::optional<Tensor>, const int64_t,
+                  const std::optional<Tensor>, const std::optional<Tensor>,
+                  const std::optional<Tensor>, const std::optional<Tensor>,
+                  const std::optional<double>, const bool,
+                  const std::vector<int64_t>, const double, const bool,
+                  const int64_t, const bool, Tensor,
+                  std::optional<Tensor>) const override {
+    throw std::runtime_error(
+        "NineToothed FlashAttnWithKvcache requires cache_seqlens tensor");
+  }
+
+  void operator()(const Tensor q, Tensor k_cache, Tensor v_cache,
+                  const std::optional<Tensor> k, const std::optional<Tensor> v,
+                  const std::optional<Tensor> rotary_cos,
+                  const std::optional<Tensor> rotary_sin,
+                  const std::optional<Tensor> cache_seqlens,
+                  const std::optional<Tensor> cache_batch_idx,
+                  const std::optional<Tensor> cache_leftpad,
+                  const std::optional<Tensor> block_table,
+                  const std::optional<Tensor> alibi_slopes,
+                  const std::optional<double> softmax_scale, const bool causal,
+                  const std::vector<int64_t> window_size, const double softcap,
+                  const bool rotary_interleaved, const int64_t num_splits,
+                  const bool return_softmax_lse, Tensor out,
+                  std::optional<Tensor> softmax_lse) const override {
+    (void)k;
+    (void)v;
+    (void)rotary_cos;
+    (void)rotary_sin;
+    (void)cache_batch_idx;
+    (void)cache_leftpad;
+    (void)alibi_slopes;
+    (void)causal;
+    (void)window_size;
+    (void)softcap;
+    (void)rotary_interleaved;
+    (void)num_splits;
+    (void)return_softmax_lse;
+    (void)softmax_lse;
+
+    const int32_t B = static_cast<int32_t>(q.size(0));
+    const int32_t H = static_cast<int32_t>(q.size(2));
+    const int32_t H_KV = static_cast<int32_t>(k_cache.size(2));
+    const int32_t D = static_cast<int32_t>(q.size(3));
+    const int32_t dtype_code = (q.dtype() == DataType::kFloat16) ? 0 : 1;
+    const float scale = static_cast<float>(
+        softmax_scale.value_or(1.0 / std::sqrt(static_cast<double>(D))));
+    const int32_t has_bt = block_table.has_value() ? 1 : 0;
+    const void* bt_ptr = has_bt ? block_table->data() : nullptr;
+
+    const int rc = launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
+        stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
+        cache_seqlens->data(), bt_ptr, B, H, H_KV, D, dtype_code,
+        static_cast<int32_t>(q.strides()[0]),
+        static_cast<int32_t>(q.strides()[2]),
+        static_cast<int32_t>(k_cache.strides()[0]),
+        static_cast<int32_t>(k_cache.strides()[1]),
+        static_cast<int32_t>(k_cache.strides()[2]),
+        static_cast<int32_t>(v_cache.strides()[0]),
+        static_cast<int32_t>(v_cache.strides()[1]),
+        static_cast<int32_t>(v_cache.strides()[2]),
+        static_cast<int32_t>(out.strides()[0]),
+        static_cast<int32_t>(out.strides()[2]), scale, has_bt);
+    if (rc != 0) {
+      throw std::runtime_error(
+          "NineToothed FlashAttnWithKvcache kernel launch failed");
+    }
+  }
+};
+
+#if defined(WITH_ASCEND)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kAscend, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kAscend> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kAscend>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
+}  // namespace infini::ops
+
+#endif

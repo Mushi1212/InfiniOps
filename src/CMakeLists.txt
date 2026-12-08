@@ -528,6 +528,7 @@ if(WITH_ASCEND)
         "${ASCEND_HOME}/lib64/libascendcl.so"
         "${ASCEND_HOME}/lib64/libnnopbase.so"
         "${ASCEND_HOME}/lib64/libopapi.so"
+        "${ASCEND_HOME}/lib64/libruntime.so"
         "${ASCEND_HAL_LIB}")
 
     # ATB (Ascend Transformer Boost) — provides fused operators like

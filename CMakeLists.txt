@@ -421,8 +421,8 @@ if(_gpu_backend_count GREATER 1)
     message(FATAL_ERROR "`WITH_NVIDIA`, `WITH_ILUVATAR`, `WITH_HYGON`, `WITH_THEAD`, `WITH_METAX`, `WITH_MARS`, `WITH_MOORE`, and `WITH_ASCEND` are mutually exclusive. Build one GPU backend at a time.")
 endif()
 
-if(WITH_NINETOOTHED AND NOT (WITH_NVIDIA OR WITH_METAX))
-    message(FATAL_ERROR "`WITH_NINETOOTHED` currently requires `WITH_NVIDIA=ON` or `WITH_METAX=ON`.")
+if(WITH_NINETOOTHED AND NOT (WITH_NVIDIA OR WITH_METAX OR WITH_ASCEND))
+    message(FATAL_ERROR "`WITH_NINETOOTHED` currently requires `WITH_NVIDIA=ON`, `WITH_METAX=ON`, or `WITH_ASCEND=ON`.")
 endif()
 
 if(WITH_NINETOOTHED)
