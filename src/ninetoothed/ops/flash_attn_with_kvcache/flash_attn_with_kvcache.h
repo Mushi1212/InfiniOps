@@ -1,10 +1,10 @@
 #ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
 
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -142,8 +142,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                   const std::vector<int64_t>, const double, const bool,
                   const int64_t, const bool, Tensor,
                   std::optional<Tensor>) const override {
-    throw std::runtime_error(
-        "NineToothed FlashAttnWithKvcache requires cache_seqlens tensor");
+    assert(false &&
+           "NineToothed FlashAttnWithKvcache requires cache_seqlens tensor");
   }
 
   void operator()(const Tensor q, Tensor k_cache, Tensor v_cache,
@@ -198,10 +198,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         static_cast<int32_t>(v_cache.strides()[2]),
         static_cast<int32_t>(out.strides()[0]),
         static_cast<int32_t>(out.strides()[2]), scale, has_bt);
-    if (rc != 0) {
-      throw std::runtime_error(
-          "NineToothed FlashAttnWithKvcache kernel launch failed");
-    }
+    assert(rc == 0);
+    (void)rc;
   }
 };
 

@@ -1,4 +1,3 @@
-import pathlib
 try:
     import torch  # noqa: F401
     import torch_npu  # noqa: F401
@@ -6,6 +5,8 @@ except Exception:
     pass
 import triton
 import triton.language as tl
+
+from ninetoothed.backends.materializers.triton import build_ascend_aot_module
 
 
 @triton.jit
@@ -116,26 +117,7 @@ def _nt_flash_varlen_kernel(
     )
 
 
-def _format_c_bytes(data: bytes) -> str:
-    hex_bytes = [f"0x{b:02x}" for b in data]
-    lines = []
-    for i in range(0, len(hex_bytes), 16):
-        lines.append("    " + ", ".join(hex_bytes[i : i + 16]) + ",")
-    return "\n".join(lines)
-
-
-def build(output_dir):
-    out_dir = pathlib.Path(output_dir) / "flash_attn_varlen_func"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    target = triton.runtime.driver.active.get_current_target()
-    backend = getattr(target, "backend", "cuda")
-
-    header_path = out_dir / "infini_ops_ninetoothed_flash_attn_varlen_func.h"
-    cpp_path = out_dir / "infini_ops_ninetoothed_flash_attn_varlen_func.cpp"
-
-    header_path.write_text(
-        """#ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_GEN_H_
+_HEADER_CODE = """#ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_GEN_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_GEN_H_
 
 #include <cstdint>
@@ -156,11 +138,8 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
 
 #endif
 """
-    )
 
-    if backend != "npu":
-        cpp_path.write_text(
-            """#include "flash_attn_varlen_func/infini_ops_ninetoothed_flash_attn_varlen_func.h"
+_STUB_CPP_CODE = """#include "flash_attn_varlen_func/infini_ops_ninetoothed_flash_attn_varlen_func.h"
 extern "C" uint64_t workspace_infini_ops_ninetoothed_flash_attn_varlen_func(
     int32_t, int32_t, int32_t, int32_t, int32_t) {
   return 0;
@@ -173,142 +152,17 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
   return -1;
 }
 """
-        )
-        return
 
-    variants = [
-        (0, "*fp16", True, 64, 64, 64),
-        (0, "*fp16", True, 128, 64, 64),
-        (1, "*bf16", False, 64, 64, 64),
-        (1, "*bf16", False, 128, 64, 64),
-    ]
-
-    bin_decls = []
-    reg_entries = []
-    ws_cases = []
-    dispatch_cases = []
-
-    for idx, (dtype_code, ptr_ty, out_is_fp16, head_dim, block_m, block_n) in enumerate(variants):
-        src = triton.compiler.ASTSource(
-            fn=_nt_flash_varlen_kernel,
-            signature={
-                "Q_ptr": ptr_ty,
-                "K_ptr": ptr_ty,
-                "V_ptr": ptr_ty,
-                "Out_ptr": ptr_ty,
-                "CuQ_ptr": "*i32",
-                "CuK_ptr": "*i32",
-                "stride_qt": "i32",
-                "stride_qh": "i32",
-                "stride_kt": "i32",
-                "stride_kh": "i32",
-                "stride_vt": "i32",
-                "stride_vh": "i32",
-                "stride_ot": "i32",
-                "stride_oh": "i32",
-                "H": "i32",
-                "ngroup": "i32",
-                "num_m_blocks": "i32",
-                "causal": "i32",
-                "scale": "fp32",
-                "D": "constexpr",
-                "BLOCK_M": "constexpr",
-                "BLOCK_N": "constexpr",
-                "OUT_IS_FP16": "constexpr",
-            },
-            constants={
-                "D": head_dim,
-                "BLOCK_M": block_m,
-                "BLOCK_N": block_n,
-                "OUT_IS_FP16": out_is_fp16,
-            },
-        )
-        cc = triton.compile(src)
-        npubin = cc.asm["npubin"]
-        md = cc.metadata._asdict()
-        kname = md["kernel_name"]
-        ws_per_block = int(md.get("workspace_size", 0) or 0)
-        magic = (
-            "RT_DEV_BINARY_MAGIC_ELF_AIVEC"
-            if md.get("mix_mode") == "aiv"
-            else "RT_DEV_BINARY_MAGIC_ELF"
-        )
-
-        bin_decls.append(
-            f"static const unsigned char kBin_{idx}[] = {{\n{_format_c_bytes(npubin)}\n}};\n"
-            f"static size_t kStub_{idx} = 0;\n"
-            f"static constexpr uint64_t kWsPerBlock_{idx} = {ws_per_block}ULL;\n"
-        )
-        reg_entries.append(
-            f'  RegisterVariant({idx}, kBin_{idx}, sizeof(kBin_{idx}), {magic}, "{kname}", "nt_fa_varlen_stub_{idx}", &kStub_{idx});'
-        )
-        ws_cases.append(
-            f"  if (dtype_code == {dtype_code} && D == {head_dim}) ws_per_block = kWsPerBlock_{idx};"
-        )
-        dispatch_cases.append(
-            f"  if (dtype_code == {dtype_code} && D == {head_dim}) stub = &kStub_{idx};"
-        )
-
-    cpp_src = f'''#include "flash_attn_varlen_func/infini_ops_ninetoothed_flash_attn_varlen_func.h"
-
-#include <cstddef>
-#include <cstdint>
-#include <mutex>
-
-extern "C" {{
-typedef int32_t rtError_t;
-typedef void* rtStream_t;
-typedef struct {{
-  uint32_t magic;
-  uint32_t version;
-  const void* data;
-  uint64_t length;
-}} rtDevBinary_t;
-constexpr uint32_t RT_DEV_BINARY_MAGIC_ELF = 0x43554245U;
-constexpr uint32_t RT_DEV_BINARY_MAGIC_ELF_AIVEC = 0x41415246U;
-rtError_t rtDevBinaryRegister(const rtDevBinary_t* bin, void** handle);
-rtError_t rtFunctionRegister(void* binHandle, const void* stubFunc,
-                             const char* stubName, const void* devFunc,
-                             uint32_t funcMode);
-rtError_t rtGetC2cCtrlAddr(uint64_t* addr, uint32_t* len);
-rtError_t rtKernelLaunch(const void* stubFunc, uint32_t blockDim, void* args,
-                         uint32_t argsSize, void* smDesc, rtStream_t stm);
-}}
-
-namespace {{
-
-{"".join(bin_decls)}
-static void* kDevBinHandles[4] = {{nullptr, nullptr, nullptr, nullptr}};
-static std::once_flag kInitOnce;
-
-static void RegisterVariant(int idx, const unsigned char* data, size_t len,
-                            uint32_t magic, const char* kname,
-                            const char* stub_name, void* stub_ptr) {{
-  rtDevBinary_t devbin{{magic, 0, data, len}};
-  if (rtDevBinaryRegister(&devbin, &kDevBinHandles[idx]) == 0) {{
-    rtFunctionRegister(kDevBinHandles[idx], stub_ptr, stub_name,
-                       const_cast<char*>(kname), 0);
-  }}
-}}
-
-static void EnsureRegistered() {{
-  std::call_once(kInitOnce, []() {{
-{chr(10).join(reg_entries)}
-  }});
-}}
-
-}}  // namespace
-
-extern "C" uint64_t workspace_infini_ops_ninetoothed_flash_attn_varlen_func(
+_WORKSPACE_FN_CODE = """extern "C" uint64_t workspace_infini_ops_ninetoothed_flash_attn_varlen_func(
     int32_t B, int32_t H, int32_t max_seqlen_q, int32_t D, int32_t dtype_code) {{
   uint64_t ws_per_block = 0;
-{chr(10).join(ws_cases)}
+{ws_cases}
   const uint64_t num_m_blocks = static_cast<uint64_t>((max_seqlen_q + 63) / 64);
   const uint64_t grid_x = static_cast<uint64_t>(B) * static_cast<uint64_t>(H) * num_m_blocks;
   return ws_per_block * grid_x;
-}}
+}}"""
 
-extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
+_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
     void* stream, void* workspace, const void* q, const void* k, const void* v,
     void* out, const void* cu_q, const void* cu_k,
     int32_t B, int32_t H, int32_t H_KV, int32_t max_seqlen_q, int32_t D,
@@ -320,7 +174,7 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
     int32_t causal, float scale) {{
   EnsureRegistered();
   const void* stub = nullptr;
-{chr(10).join(dispatch_cases)}
+{dispatch_cases}
   if (!stub) return -1;
 
   void* ffts_addr = nullptr;
@@ -373,6 +227,58 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_varlen_func(
 
   return rtKernelLaunch(stub, static_cast<uint32_t>(grid_x), &args,
                         sizeof(args), nullptr, static_cast<rtStream_t>(stream));
-}}
-'''
-    cpp_path.write_text(cpp_src)
+}}"""
+
+
+def build(output_dir):
+    variants = []
+    for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
+        for head_dim in (64, 128):
+            variants.append(
+                {
+                    "signature": {
+                        "Q_ptr": ptr_ty,
+                        "K_ptr": ptr_ty,
+                        "V_ptr": ptr_ty,
+                        "Out_ptr": ptr_ty,
+                        "CuQ_ptr": "*i32",
+                        "CuK_ptr": "*i32",
+                        "stride_qt": "i32",
+                        "stride_qh": "i32",
+                        "stride_kt": "i32",
+                        "stride_kh": "i32",
+                        "stride_vt": "i32",
+                        "stride_vh": "i32",
+                        "stride_ot": "i32",
+                        "stride_oh": "i32",
+                        "H": "i32",
+                        "ngroup": "i32",
+                        "num_m_blocks": "i32",
+                        "causal": "i32",
+                        "scale": "fp32",
+                        "D": "constexpr",
+                        "BLOCK_M": "constexpr",
+                        "BLOCK_N": "constexpr",
+                        "OUT_IS_FP16": "constexpr",
+                    },
+                    "constants": {
+                        "D": head_dim,
+                        "BLOCK_M": 64,
+                        "BLOCK_N": 64,
+                        "OUT_IS_FP16": out_is_fp16,
+                    },
+                    "dispatch_cond": f"dtype_code == {dtype_code} && D == {head_dim}",
+                }
+            )
+
+    build_ascend_aot_module(
+        output_dir=output_dir,
+        op_name="flash_attn_varlen_func",
+        header_code=_HEADER_CODE,
+        stub_cpp_code=_STUB_CPP_CODE,
+        kernel_fn=_nt_flash_varlen_kernel,
+        variants=variants,
+        extra_cpp_preamble="",
+        workspace_fn_code=_WORKSPACE_FN_CODE,
+        launch_fn_code=_LAUNCH_FN_CODE,
+    )

@@ -1,10 +1,10 @@
 #ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_H_
 
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <vector>
 
 #include "base/flash_attn_varlen_func.h"
@@ -48,6 +48,13 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
     const auto d = q.size(2);
     if ((d != 64 && d != 128) || k.size(2) != d || v.size(2) != d ||
         out.size(2) != d) {
+      return false;
+    }
+    if (q.strides()[2] != 1 || k.strides()[2] != 1 || v.strides()[2] != 1 ||
+        out.strides()[2] != 1) {
+      return false;
+    }
+    if (q.size(1) % k.size(1) != 0) {
       return false;
     }
     return true;
@@ -121,10 +128,8 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
         static_cast<int32_t>(v.strides()[1]),
         static_cast<int32_t>(out.strides()[0]),
         static_cast<int32_t>(out.strides()[1]), causal ? 1 : 0, scale);
-    if (rc != 0) {
-      throw std::runtime_error(
-          "NineToothed FlashAttnVarlenFunc kernel launch failed");
-    }
+    assert(rc == 0);
+    (void)rc;
   }
 };
 
