@@ -194,8 +194,10 @@ def _nt_flash_decode_splitk_stage2(
     ms = tl.load(MidM_ptr + base_ml + offs_s, mask=mask_s, other=-float("inf"))
     ls = tl.load(MidL_ptr + base_ml + offs_s, mask=mask_s, other=0.0)
     valid_s = mask_s & (ls > 0.0)
+    has_valid = tl.sum(valid_s.to(tl.int32), axis=0) > 0
     m_global = tl.max(ms, axis=0)
-    weights = tl.where(valid_s, tl.exp(ms - m_global), 0.0)
+    m_safe = tl.where(has_valid, m_global, 0.0)
+    weights = tl.where(valid_s, tl.exp(ms - m_safe), 0.0)
     l_global = tl.sum(ls * weights, axis=0)
 
     o_all = tl.load(
@@ -212,11 +214,13 @@ def _nt_flash_decode_splitk_stage2(
 _HEADER_CODE = """#ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_GEN_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_GEN_H_
 
+#include <cstddef>
 #include <cstdint>
 
 extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     void* stream, const void* q, const void* k_cache, const void* v_cache,
     void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
     int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
     int32_t stride_qb, int32_t stride_qh,
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
@@ -230,7 +234,7 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
 _STUB_CPP_CODE = """#include "flash_attn_with_kvcache/infini_ops_ninetoothed_flash_attn_with_kvcache.h"
 extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     void*, const void*, const void*, const void*, void*, const void*,
-    const void*, int32_t, int32_t, int32_t, int32_t, int32_t,
+    const void*, void*, size_t, int32_t, int32_t, int32_t, int32_t, int32_t,
     int32_t, int32_t, int32_t, int32_t, int32_t,
     int32_t, int32_t, int32_t, int32_t, int32_t, float, int32_t) {
   return -1;
@@ -240,12 +244,15 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
 _LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     void* stream, const void* q, const void* k_cache, const void* v_cache,
     void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
     int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
     int32_t stride_qb, int32_t stride_qh,
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
     int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
     int32_t stride_ob, int32_t stride_oh,
     float scale, int32_t has_block_table) {{
+  (void)workspace;
+  (void)workspace_bytes;
   EnsureRegistered();
   const void* stub = nullptr;
 {dispatch_cases}
@@ -307,6 +314,7 @@ _LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_wit
 _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     void* stream, const void* q, const void* k_cache, const void* v_cache,
     void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
     int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
     int32_t stride_qb, int32_t stride_qh,
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
@@ -327,30 +335,42 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
   void* seq_arg = const_cast<void*>(seqlens);
   void* bt_arg = const_cast<void*>(block_table ? block_table : seqlens);
 
-  void* scratch = GetStaticScratch();
-  if (bh > 0 && bh < 128 && scratch != nullptr && s1_idx >= 0 && s2_idx >= 0) {{
+  auto align_up_256 = [](size_t n) -> size_t {{
+    return (n + 255ULL) & ~255ULL;
+  }};
+  if (bh > 0 && bh < 128 && workspace != nullptr && s1_idx >= 0 && s2_idx >= 0) {{
     int32_t num_splits = (bh <= 32) ? 16 : 8;
-    auto* base = static_cast<uint8_t*>(scratch);
-    void* mid_o = base;
-    void* mid_m = base + 1048576ULL;
-    void* mid_l = base + 1056768ULL;
-    void* s1_args[] = {{
-        &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
-        &stride_qb, &stride_qh,
-        &stride_kb, &stride_ks, &stride_kh,
-        &stride_vb, &stride_vs, &stride_vh,
-        &H, &ngroup, &has_block_table, &scale, &num_splits,
-    }};
-    int rc = LaunchVariant(s1_idx, stream, static_cast<uint32_t>(bh),
-                           static_cast<uint32_t>(num_splits), 1, s1_args,
-                           sizeof(s1_args) / sizeof(s1_args[0]));
-    if (rc != 0) return rc;
-    void* s2_args[] = {{
-        &mid_o, &mid_m, &mid_l, &o_arg,
-        &stride_ob, &stride_oh, &H, &num_splits,
-    }};
-    return LaunchVariant(s2_idx, stream, static_cast<uint32_t>(bh), 1, 1,
-                         s2_args, sizeof(s2_args) / sizeof(s2_args[0]));
+    const size_t mid_o_bytes = align_up_256(
+        static_cast<size_t>(bh) * static_cast<size_t>(num_splits) *
+        static_cast<size_t>(D) * sizeof(float));
+    const size_t mid_ml_bytes = align_up_256(
+        static_cast<size_t>(bh) * static_cast<size_t>(num_splits) *
+        sizeof(float));
+    const size_t needed = mid_o_bytes + 2ULL * mid_ml_bytes;
+    if (workspace_bytes >= needed &&
+        (reinterpret_cast<uintptr_t>(workspace) & 15ULL) == 0ULL) {{
+      auto* base = static_cast<uint8_t*>(workspace);
+      void* mid_o = base;
+      void* mid_m = base + mid_o_bytes;
+      void* mid_l = base + mid_o_bytes + mid_ml_bytes;
+      void* s1_args[] = {{
+          &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
+          &stride_qb, &stride_qh,
+          &stride_kb, &stride_ks, &stride_kh,
+          &stride_vb, &stride_vs, &stride_vh,
+          &H, &ngroup, &has_block_table, &scale, &num_splits,
+      }};
+      int rc = LaunchVariant(s1_idx, stream, static_cast<uint32_t>(bh),
+                             static_cast<uint32_t>(num_splits), 1, s1_args,
+                             sizeof(s1_args) / sizeof(s1_args[0]));
+      if (rc != 0) return rc;
+      void* s2_args[] = {{
+          &mid_o, &mid_m, &mid_l, &o_arg,
+          &stride_ob, &stride_oh, &H, &num_splits,
+      }};
+      return LaunchVariant(s2_idx, stream, static_cast<uint32_t>(bh), 1, 1,
+                           s2_args, sizeof(s2_args) / sizeof(s2_args[0]));
+    }}
   }}
 
   if (single_idx < 0) return -1;
@@ -516,5 +536,4 @@ def build(output_dir):
             stub_cpp_code=_STUB_CPP_CODE,
             variants=gpu_variants,
             launch_fn_code=_GPU_LAUNCH_FN_CODE,
-            scratch_bytes=1064960,
         )

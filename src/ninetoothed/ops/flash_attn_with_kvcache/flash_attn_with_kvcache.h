@@ -91,7 +91,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
 
   NineToothedFlashAttnWithKvcache(const Tensor q, Tensor k_cache,
                                   Tensor v_cache, Tensor out)
-      : FlashAttnWithKvcache(q, k_cache, v_cache, out) {}
+      : FlashAttnWithKvcache(q, k_cache, v_cache, out),
+        required_workspace_bytes_(ComputeSplitKvWorkspaceBytes(q)) {}
 
   NineToothedFlashAttnWithKvcache(
       const Tensor q, Tensor k_cache, Tensor v_cache,
@@ -111,8 +112,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                              cache_seqlens, cache_batch_idx, cache_leftpad,
                              block_table, alibi_slopes, softmax_scale, causal,
                              window_size, softcap, rotary_interleaved,
-                             num_splits, return_softmax_lse, out, softmax_lse) {
-  }
+                             num_splits, return_softmax_lse, out, softmax_lse),
+        required_workspace_bytes_(ComputeSplitKvWorkspaceBytes(q)) {}
 
   NineToothedFlashAttnWithKvcache(
       const Tensor q, Tensor k_cache, Tensor v_cache,
@@ -133,10 +134,14 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                              cache_seqlens, cache_batch_idx, cache_leftpad,
                              block_table, alibi_slopes, softmax_scale, causal,
                              window_size, softcap, rotary_interleaved,
-                             num_splits, return_softmax_lse, out, softmax_lse) {
-  }
+                             num_splits, return_softmax_lse, out, softmax_lse),
+        required_workspace_bytes_(ComputeSplitKvWorkspaceBytes(q)) {}
 
   using FlashAttnWithKvcache::operator();
+
+  std::size_t workspace_size_in_bytes() const override {
+    return required_workspace_bytes_;
+  }
 
   bool capture_safe() const override { return true; }
 
@@ -194,7 +199,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
 
     const int rc = launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
         stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
-        cache_seqlens->data(), bt_ptr, B, H, H_KV, D, dtype_code,
+        cache_seqlens->data(), bt_ptr, workspace_, workspace_size_in_bytes_,
+        B, H, H_KV, D, dtype_code,
         static_cast<int32_t>(q.strides()[0]),
         static_cast<int32_t>(q.strides()[2]),
         static_cast<int32_t>(k_cache.strides()[0]),
@@ -208,6 +214,29 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     assert(rc == 0);
     (void)rc;
   }
+
+ private:
+  static std::size_t AlignUp256(std::size_t n) {
+    return (n + 255U) & ~static_cast<std::size_t>(255U);
+  }
+
+  static std::size_t ComputeSplitKvWorkspaceBytes(const Tensor& q) {
+    if constexpr (device_type == Device::Type::kAscend) {
+      (void)q;
+      return 0;
+    } else {
+      if (q.ndim() != 4) return 0;
+      const std::size_t bh = q.size(0) * q.size(2);
+      const std::size_t d = q.size(3);
+      if (bh == 0 || bh >= 128 || d == 0) return 0;
+      const std::size_t num_splits = (bh <= 32) ? 16U : 8U;
+      const std::size_t mid_o_bytes = AlignUp256(bh * num_splits * d * sizeof(float));
+      const std::size_t mid_ml_bytes = AlignUp256(bh * num_splits * sizeof(float));
+      return mid_o_bytes + 2U * mid_ml_bytes;
+    }
+  }
+
+  std::size_t required_workspace_bytes_{0};
 };
 
 #if defined(WITH_ASCEND)
