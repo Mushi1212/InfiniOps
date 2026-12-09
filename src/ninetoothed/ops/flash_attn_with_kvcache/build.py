@@ -79,7 +79,8 @@ def _nt_flash_decode_kernel(
         acc = acc * alpha + tl.sum(p[:, None] * v, axis=0)
         m_i = m_new
 
-    out_f32 = tl.where(l_i > 0.0, acc / l_i, 0.0)
+    inv_l = (1.0 / l_i) if l_i > 0.0 else 0.0
+    out_f32 = acc * inv_l
     out = out_f32.to(tl.float16) if OUT_IS_FP16 else out_f32.to(tl.bfloat16)
     tl.store(Out_ptr + b * stride_ob + h * stride_oh + offs_d, out)
 
@@ -196,7 +197,7 @@ def _nt_flash_decode_splitk_stage2(
     valid_s = mask_s & (ls > 0.0)
     has_valid = tl.sum(valid_s.to(tl.int32), axis=0) > 0
     m_global = tl.max(ms, axis=0)
-    m_safe = tl.where(has_valid, m_global, 0.0)
+    m_safe = m_global if has_valid else 0.0
     weights = tl.where(valid_s, tl.exp(ms - m_safe), 0.0)
     l_global = tl.sum(ls * weights, axis=0)
 
@@ -206,7 +207,8 @@ def _nt_flash_decode_splitk_stage2(
         other=0.0,
     )
     acc = tl.sum(o_all * weights[:, None], axis=0)
-    out_f32 = tl.where(l_global > 0.0, acc / l_global, 0.0)
+    inv_l = (1.0 / l_global) if l_global > 0.0 else 0.0
+    out_f32 = acc * inv_l
     out = out_f32.to(tl.float16) if OUT_IS_FP16 else out_f32.to(tl.bfloat16)
     tl.store(Out_ptr + b * stride_ob + h * stride_oh + offs_d, out)
 
