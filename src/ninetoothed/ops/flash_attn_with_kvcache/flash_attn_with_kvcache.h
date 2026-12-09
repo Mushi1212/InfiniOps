@@ -69,6 +69,13 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         v_cache.strides()[3] != 1 || out.strides()[3] != 1) {
       return false;
     }
+    if (q.strides()[0] % 16 != 0 || q.strides()[2] % 16 != 0 ||
+        k_cache.strides()[0] % 16 != 0 || k_cache.strides()[1] % 16 != 0 ||
+        k_cache.strides()[2] % 16 != 0 || v_cache.strides()[0] % 16 != 0 ||
+        v_cache.strides()[1] % 16 != 0 || v_cache.strides()[2] % 16 != 0 ||
+        out.strides()[0] % 16 != 0 || out.strides()[2] % 16 != 0) {
+      return false;
+    }
     if (q.size(2) % k_cache.size(2) != 0) return false;
     if (block_table.has_value()) {
       if (block_table->ndim() != 2 || block_table->size(1) != 1 ||
@@ -210,6 +217,26 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend, 9>
  public:
   using NineToothedFlashAttnWithKvcache<
       Device::Type::kAscend>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
+#if defined(WITH_METAX)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kMetax> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kMetax>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
+#if defined(WITH_NVIDIA)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kNvidia, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kNvidia> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kNvidia>::NineToothedFlashAttnWithKvcache;
 };
 #endif
 
