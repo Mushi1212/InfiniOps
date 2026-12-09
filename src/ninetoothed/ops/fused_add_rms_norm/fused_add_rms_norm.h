@@ -20,6 +20,8 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
   using FusedAddRmsNorm::FusedAddRmsNorm;
   using FusedAddRmsNorm::operator();
 
+  bool capture_safe() const override { return true; }
+
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, float) {
     return input.ndim() >= 2 && input.ndim() <= 4 && input.size(-1) <= 4096 &&

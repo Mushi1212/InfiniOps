@@ -11,6 +11,7 @@ class Operator<Gemm, Device::Type::kMetax>
     : public BlasGemm<Blas<Device::Type::kMetax>> {
  public:
   using BlasGemm<Blas<Device::Type::kMetax>>::BlasGemm;
+  bool capture_safe() const override { return true; }
 };
 
 }  // namespace infini::ops

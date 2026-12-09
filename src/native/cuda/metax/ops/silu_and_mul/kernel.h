@@ -14,6 +14,7 @@ class Operator<SiluAndMul, Device::Type::kMetax>
     : public CudaSiluAndMul<Runtime<Device::Type::kMetax>> {
  public:
   using CudaSiluAndMul<Runtime<Device::Type::kMetax>>::CudaSiluAndMul;
+  bool capture_safe() const override { return true; }
 };
 
 }  // namespace infini::ops

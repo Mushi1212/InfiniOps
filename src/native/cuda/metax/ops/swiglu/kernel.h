@@ -14,6 +14,7 @@ class Operator<Swiglu, Device::Type::kMetax>
     : public CudaSwiglu<Runtime<Device::Type::kMetax>> {
  public:
   using CudaSwiglu<Runtime<Device::Type::kMetax>>::CudaSwiglu;
+  bool capture_safe() const override { return true; }
 };
 
 }  // namespace infini::ops
