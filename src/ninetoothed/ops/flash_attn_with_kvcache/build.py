@@ -1,0 +1,524 @@
+try:
+    import torch  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception:
+    pass
+import triton
+import triton.language as tl
+
+from ninetoothed.backends.materializers.triton import build_gpu_aot_module
+
+
+@triton.jit
+def _nt_flash_decode_kernel(
+    Q_ptr,
+    K_ptr,
+    V_ptr,
+    Out_ptr,
+    Seqlens_ptr,
+    BlockTable_ptr,
+    stride_qb,
+    stride_qh,
+    stride_kb,
+    stride_ks,
+    stride_kh,
+    stride_vb,
+    stride_vs,
+    stride_vh,
+    stride_ob,
+    stride_oh,
+    H,
+    ngroup,
+    has_block_table,
+    scale,
+    D: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    OUT_IS_FP16: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    b = pid // H
+    h = pid % H
+    h_kv = h // ngroup
+    seqlen = tl.load(Seqlens_ptr + b)
+    block_idx = tl.load(BlockTable_ptr + b) if has_block_table != 0 else b
+
+    offs_d = tl.arange(0, D)
+    q = tl.load(Q_ptr + b * stride_qb + h * stride_qh + offs_d).to(tl.float32)
+
+    m_i = -float("inf")
+    l_i = 0.0
+    acc = tl.zeros([D], dtype=tl.float32)
+
+    k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
+    v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
+
+    for start_n in range(0, seqlen, BLOCK_N):
+        offs_n = start_n + tl.arange(0, BLOCK_N)
+        mask_n = offs_n < seqlen
+        k = tl.load(
+            k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        ).to(tl.float32)
+        scores = tl.sum(k * q[None, :], axis=1) * scale
+        scores = tl.where(mask_n, scores, -float("inf"))
+        m_ij = tl.max(scores, axis=0)
+        m_new = tl.maximum(m_i, m_ij)
+        alpha = tl.exp(m_i - m_new)
+        p = tl.exp(scores - m_new)
+        l_i = l_i * alpha + tl.sum(p, axis=0)
+        v = tl.load(
+            v_base + offs_n[:, None] * stride_vs + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        ).to(tl.float32)
+        acc = acc * alpha + tl.sum(p[:, None] * v, axis=0)
+        m_i = m_new
+
+    inv_l = (1.0 / l_i) if l_i > 0.0 else 0.0
+    out_f32 = acc * inv_l
+    out = out_f32.to(tl.float16) if OUT_IS_FP16 else out_f32.to(tl.bfloat16)
+    tl.store(Out_ptr + b * stride_ob + h * stride_oh + offs_d, out)
+
+
+@triton.jit
+def _nt_flash_decode_splitk_stage1(
+    Q_ptr,
+    K_ptr,
+    V_ptr,
+    MidO_ptr,
+    MidM_ptr,
+    MidL_ptr,
+    Seqlens_ptr,
+    BlockTable_ptr,
+    stride_qb,
+    stride_qh,
+    stride_kb,
+    stride_ks,
+    stride_kh,
+    stride_vb,
+    stride_vs,
+    stride_vh,
+    H,
+    ngroup,
+    has_block_table,
+    scale,
+    num_splits,
+    D: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+):
+    pid_bh = tl.program_id(0)
+    pid_s = tl.program_id(1)
+    b = pid_bh // H
+    h = pid_bh % H
+    h_kv = h // ngroup
+    seqlen = tl.load(Seqlens_ptr + b)
+    block_idx = tl.load(BlockTable_ptr + b) if has_block_table != 0 else b
+
+    num_tiles = (seqlen + BLOCK_N - 1) // BLOCK_N
+    tiles_per_split = (num_tiles + num_splits - 1) // num_splits
+    tile_start = pid_s * tiles_per_split
+    tile_end = tl.minimum(tile_start + tiles_per_split, num_tiles)
+
+    mid_ml_idx = pid_bh * num_splits + pid_s
+    if tile_start >= tile_end:
+        tl.store(MidM_ptr + mid_ml_idx, -float("inf"))
+        tl.store(MidL_ptr + mid_ml_idx, 0.0)
+        return
+
+    offs_d = tl.arange(0, D)
+    tl.max_contiguous(offs_d, D)
+    q = tl.load(Q_ptr + b * stride_qb + h * stride_qh + offs_d).to(tl.float32)
+
+    m_i = -float("inf")
+    l_i = 0.0
+    acc = tl.zeros([D], dtype=tl.float32)
+
+    k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
+    v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
+
+    for t in range(tile_start, tile_end):
+        offs_n = t * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_n = offs_n < seqlen
+        k = tl.load(
+            k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        ).to(tl.float32)
+        scores = tl.sum(k * q[None, :], axis=1) * scale
+        scores = tl.where(mask_n, scores, -float("inf"))
+        m_ij = tl.max(scores, axis=0)
+        m_new = tl.maximum(m_i, m_ij)
+        alpha = tl.exp(m_i - m_new)
+        p = tl.exp(scores - m_new)
+        l_i = l_i * alpha + tl.sum(p, axis=0)
+        v = tl.load(
+            v_base + offs_n[:, None] * stride_vs + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        ).to(tl.float32)
+        acc = acc * alpha + tl.sum(p[:, None] * v, axis=0)
+        m_i = m_new
+
+    tl.store(MidM_ptr + mid_ml_idx, m_i)
+    tl.store(MidL_ptr + mid_ml_idx, l_i)
+    tl.store(MidO_ptr + mid_ml_idx * D + offs_d, acc)
+
+
+@triton.jit
+def _nt_flash_decode_splitk_stage2(
+    MidO_ptr,
+    MidM_ptr,
+    MidL_ptr,
+    Out_ptr,
+    stride_ob,
+    stride_oh,
+    H,
+    num_splits,
+    D: tl.constexpr,
+    MAX_SPLITS: tl.constexpr,
+    OUT_IS_FP16: tl.constexpr,
+):
+    pid_bh = tl.program_id(0)
+    b = pid_bh // H
+    h = pid_bh % H
+    offs_s = tl.arange(0, MAX_SPLITS)
+    mask_s = offs_s < num_splits
+    offs_d = tl.arange(0, D)
+    tl.max_contiguous(offs_d, D)
+
+    base_ml = pid_bh * num_splits
+    ms = tl.load(MidM_ptr + base_ml + offs_s, mask=mask_s, other=-float("inf"))
+    ls = tl.load(MidL_ptr + base_ml + offs_s, mask=mask_s, other=0.0)
+    valid_s = mask_s & (ls > 0.0)
+    has_valid = tl.sum(valid_s.to(tl.int32), axis=0) > 0
+    m_global = tl.max(ms, axis=0)
+    m_safe = m_global if has_valid else 0.0
+    weights = tl.where(valid_s, tl.exp(ms - m_safe), 0.0)
+    l_global = tl.sum(ls * weights, axis=0)
+
+    o_all = tl.load(
+        MidO_ptr + (base_ml + offs_s[:, None]) * D + offs_d[None, :],
+        mask=valid_s[:, None],
+        other=0.0,
+    )
+    acc = tl.sum(o_all * weights[:, None], axis=0)
+    inv_l = (1.0 / l_global) if l_global > 0.0 else 0.0
+    out_f32 = acc * inv_l
+    out = out_f32.to(tl.float16) if OUT_IS_FP16 else out_f32.to(tl.bfloat16)
+    tl.store(Out_ptr + b * stride_ob + h * stride_oh + offs_d, out)
+
+
+_HEADER_CODE = """#ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_GEN_H_
+#define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_GEN_H_
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
+    void* stream, const void* q, const void* k_cache, const void* v_cache,
+    void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
+    int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
+    int32_t stride_qb, int32_t stride_qh,
+    int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
+    int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
+    int32_t stride_ob, int32_t stride_oh,
+    float scale, int32_t has_block_table);
+
+#endif
+"""
+
+_STUB_CPP_CODE = """#include "flash_attn_with_kvcache/infini_ops_ninetoothed_flash_attn_with_kvcache.h"
+extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
+    void*, const void*, const void*, const void*, void*, const void*,
+    const void*, void*, size_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, int32_t, int32_t,
+    int32_t, int32_t, int32_t, int32_t, int32_t, float, int32_t) {
+  return -1;
+}
+"""
+
+_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
+    void* stream, const void* q, const void* k_cache, const void* v_cache,
+    void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
+    int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
+    int32_t stride_qb, int32_t stride_qh,
+    int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
+    int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
+    int32_t stride_ob, int32_t stride_oh,
+    float scale, int32_t has_block_table) {{
+  (void)workspace;
+  (void)workspace_bytes;
+  EnsureRegistered();
+  const void* stub = nullptr;
+{dispatch_cases}
+  if (!stub) return -1;
+
+  void* ffts_addr = nullptr;
+  uint32_t ffts_len = 0;
+  if (rtGetC2cCtrlAddr(reinterpret_cast<uint64_t*>(&ffts_addr), &ffts_len) != 0) {{
+    return -2;
+  }}
+
+  const int32_t grid_x = B * H;
+  const int32_t ngroup = H / H_KV;
+
+  struct __attribute__((packed)) Args {{
+    void* ffts_addr __attribute__((aligned(8)));
+    void* syncBlockLock __attribute__((aligned(8)));
+    void* workspace_addr __attribute__((aligned(8)));
+    const void* Q_ptr __attribute__((aligned(8)));
+    const void* K_ptr __attribute__((aligned(8)));
+    const void* V_ptr __attribute__((aligned(8)));
+    void* Out_ptr __attribute__((aligned(8)));
+    const void* Seqlens_ptr __attribute__((aligned(8)));
+    const void* BlockTable_ptr __attribute__((aligned(8)));
+    int32_t stride_qb __attribute__((aligned(4)));
+    int32_t stride_qh __attribute__((aligned(4)));
+    int32_t stride_kb __attribute__((aligned(4)));
+    int32_t stride_ks __attribute__((aligned(4)));
+    int32_t stride_kh __attribute__((aligned(4)));
+    int32_t stride_vb __attribute__((aligned(4)));
+    int32_t stride_vs __attribute__((aligned(4)));
+    int32_t stride_vh __attribute__((aligned(4)));
+    int32_t stride_ob __attribute__((aligned(4)));
+    int32_t stride_oh __attribute__((aligned(4)));
+    int32_t H __attribute__((aligned(4)));
+    int32_t ngroup __attribute__((aligned(4)));
+    int32_t has_block_table __attribute__((aligned(4)));
+    float scale __attribute__((aligned(4)));
+    int32_t gridX __attribute__((aligned(4)));
+    int32_t gridY __attribute__((aligned(4)));
+    int32_t gridZ __attribute__((aligned(4)));
+  }};
+
+  Args args{{
+      ffts_addr, nullptr, nullptr,
+      q, k_cache, v_cache, out, seqlens,
+      block_table ? block_table : seqlens,
+      stride_qb, stride_qh,
+      stride_kb, stride_ks, stride_kh,
+      stride_vb, stride_vs, stride_vh,
+      stride_ob, stride_oh,
+      H, ngroup, has_block_table, scale,
+      grid_x, 1, 1}};
+
+  return rtKernelLaunch(stub, static_cast<uint32_t>(grid_x), &args,
+                        sizeof(args), nullptr, static_cast<rtStream_t>(stream));
+}}"""
+
+_GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
+    void* stream, const void* q, const void* k_cache, const void* v_cache,
+    void* out, const void* seqlens, const void* block_table,
+    void* workspace, size_t workspace_bytes,
+    int32_t B, int32_t H, int32_t H_KV, int32_t D, int32_t dtype_code,
+    int32_t stride_qb, int32_t stride_qh,
+    int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
+    int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
+    int32_t stride_ob, int32_t stride_oh,
+    float scale, int32_t has_block_table) {{
+  int single_idx = -1;
+  int s1_idx = -1;
+  int s2_idx = -1;
+{dispatch_cases}
+
+  const int32_t bh = B * H;
+  int32_t ngroup = H / H_KV;
+  void* q_arg = const_cast<void*>(q);
+  void* k_arg = const_cast<void*>(k_cache);
+  void* v_arg = const_cast<void*>(v_cache);
+  void* o_arg = out;
+  void* seq_arg = const_cast<void*>(seqlens);
+  void* bt_arg = const_cast<void*>(block_table ? block_table : seqlens);
+
+  auto align_up_256 = [](size_t n) -> size_t {{
+    return (n + 255ULL) & ~255ULL;
+  }};
+  if (bh > 0 && bh < 128 && workspace != nullptr && s1_idx >= 0 && s2_idx >= 0) {{
+    int32_t num_splits = (bh <= 32) ? 16 : 8;
+    const size_t mid_o_bytes = align_up_256(
+        static_cast<size_t>(bh) * static_cast<size_t>(num_splits) *
+        static_cast<size_t>(D) * sizeof(float));
+    const size_t mid_ml_bytes = align_up_256(
+        static_cast<size_t>(bh) * static_cast<size_t>(num_splits) *
+        sizeof(float));
+    const size_t needed = mid_o_bytes + 2ULL * mid_ml_bytes;
+    if (workspace_bytes >= needed &&
+        (reinterpret_cast<uintptr_t>(workspace) & 15ULL) == 0ULL) {{
+      auto* base = static_cast<uint8_t*>(workspace);
+      void* mid_o = base;
+      void* mid_m = base + mid_o_bytes;
+      void* mid_l = base + mid_o_bytes + mid_ml_bytes;
+      void* s1_args[] = {{
+          &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
+          &stride_qb, &stride_qh,
+          &stride_kb, &stride_ks, &stride_kh,
+          &stride_vb, &stride_vs, &stride_vh,
+          &H, &ngroup, &has_block_table, &scale, &num_splits,
+      }};
+      int rc = LaunchVariant(s1_idx, stream, static_cast<uint32_t>(bh),
+                             static_cast<uint32_t>(num_splits), 1, s1_args,
+                             sizeof(s1_args) / sizeof(s1_args[0]));
+      if (rc != 0) return rc;
+      void* s2_args[] = {{
+          &mid_o, &mid_m, &mid_l, &o_arg,
+          &stride_ob, &stride_oh, &H, &num_splits,
+      }};
+      return LaunchVariant(s2_idx, stream, static_cast<uint32_t>(bh), 1, 1,
+                           s2_args, sizeof(s2_args) / sizeof(s2_args[0]));
+    }}
+  }}
+
+  if (single_idx < 0) return -1;
+  void* single_args[] = {{
+      &q_arg, &k_arg, &v_arg, &o_arg, &seq_arg, &bt_arg,
+      &stride_qb, &stride_qh,
+      &stride_kb, &stride_ks, &stride_kh,
+      &stride_vb, &stride_vs, &stride_vh,
+      &stride_ob, &stride_oh,
+      &H, &ngroup, &has_block_table, &scale,
+  }};
+  return LaunchVariant(single_idx, stream, static_cast<uint32_t>(bh), 1, 1,
+                       single_args, sizeof(single_args) / sizeof(single_args[0]));
+}}"""
+
+
+def build(output_dir):
+    variants = []
+    for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
+        for head_dim in (64, 128):
+            variants.append(
+                {
+                    "signature": {
+                        "Q_ptr": ptr_ty,
+                        "K_ptr": ptr_ty,
+                        "V_ptr": ptr_ty,
+                        "Out_ptr": ptr_ty,
+                        "Seqlens_ptr": "*i32",
+                        "BlockTable_ptr": "*i32",
+                        "stride_qb": "i32",
+                        "stride_qh": "i32",
+                        "stride_kb": "i32",
+                        "stride_ks": "i32",
+                        "stride_kh": "i32",
+                        "stride_vb": "i32",
+                        "stride_vs": "i32",
+                        "stride_vh": "i32",
+                        "stride_ob": "i32",
+                        "stride_oh": "i32",
+                        "H": "i32",
+                        "ngroup": "i32",
+                        "has_block_table": "i32",
+                        "scale": "fp32",
+                        "D": "constexpr",
+                        "BLOCK_N": "constexpr",
+                        "OUT_IS_FP16": "constexpr",
+                    },
+                    "constants": {
+                        "D": head_dim,
+                        "BLOCK_N": 64,
+                        "OUT_IS_FP16": out_is_fp16,
+                    },
+                    "dispatch_cond": f"dtype_code == {dtype_code} && D == {head_dim}",
+                }
+            )
+
+    single_div16 = (
+        "Q_ptr", "K_ptr", "V_ptr", "Out_ptr",
+        "stride_qb", "stride_qh",
+        "stride_kb", "stride_ks", "stride_kh",
+        "stride_vb", "stride_vs", "stride_vh",
+        "stride_ob", "stride_oh",
+    )
+    s1_div16 = (
+        "Q_ptr", "K_ptr", "V_ptr", "MidO_ptr", "MidM_ptr", "MidL_ptr",
+        "stride_qb", "stride_qh",
+        "stride_kb", "stride_ks", "stride_kh",
+        "stride_vb", "stride_vs", "stride_vh",
+    )
+    s2_div16 = ("MidO_ptr", "MidM_ptr", "MidL_ptr", "Out_ptr", "stride_ob", "stride_oh")
+
+    gpu_variants = []
+    for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
+        for head_dim in (64, 128):
+            cond = f"dtype_code == {dtype_code} && D == {head_dim}"
+            gpu_variants.append(
+                {
+                    "kernel_fn": _nt_flash_decode_kernel,
+                    "dispatch_var": "single_idx",
+                    "dispatch_cond": cond,
+                    "divisible_by_16": single_div16,
+                    "num_warps": 4,
+                    "num_stages": 2,
+                    "signature": {
+                        "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
+                        "Out_ptr": ptr_ty, "Seqlens_ptr": "*i32",
+                        "BlockTable_ptr": "*i32",
+                        "stride_qb": "i32", "stride_qh": "i32",
+                        "stride_kb": "i32", "stride_ks": "i32", "stride_kh": "i32",
+                        "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
+                        "stride_ob": "i32", "stride_oh": "i32",
+                        "H": "i32", "ngroup": "i32", "has_block_table": "i32",
+                        "scale": "fp32",
+                        "D": "constexpr", "BLOCK_N": "constexpr",
+                        "OUT_IS_FP16": "constexpr",
+                    },
+                    "constants": {
+                        "D": head_dim, "BLOCK_N": 64, "OUT_IS_FP16": out_is_fp16,
+                    },
+                }
+            )
+            gpu_variants.append(
+                {
+                    "kernel_fn": _nt_flash_decode_splitk_stage1,
+                    "dispatch_var": "s1_idx",
+                    "dispatch_cond": cond,
+                    "divisible_by_16": s1_div16,
+                    "num_warps": 2,
+                    "num_stages": 2,
+                    "signature": {
+                        "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
+                        "MidO_ptr": "*fp32", "MidM_ptr": "*fp32", "MidL_ptr": "*fp32",
+                        "Seqlens_ptr": "*i32", "BlockTable_ptr": "*i32",
+                        "stride_qb": "i32", "stride_qh": "i32",
+                        "stride_kb": "i32", "stride_ks": "i32", "stride_kh": "i32",
+                        "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
+                        "H": "i32", "ngroup": "i32", "has_block_table": "i32",
+                        "scale": "fp32", "num_splits": "i32",
+                        "D": "constexpr", "BLOCK_N": "constexpr",
+                    },
+                    "constants": {"D": head_dim, "BLOCK_N": 64},
+                }
+            )
+            gpu_variants.append(
+                {
+                    "kernel_fn": _nt_flash_decode_splitk_stage2,
+                    "dispatch_var": "s2_idx",
+                    "dispatch_cond": cond,
+                    "divisible_by_16": s2_div16,
+                    "num_warps": 2,
+                    "num_stages": 1,
+                    "signature": {
+                        "MidO_ptr": "*fp32", "MidM_ptr": "*fp32", "MidL_ptr": "*fp32",
+                        "Out_ptr": ptr_ty,
+                        "stride_ob": "i32", "stride_oh": "i32",
+                        "H": "i32", "num_splits": "i32",
+                        "D": "constexpr", "MAX_SPLITS": "constexpr",
+                        "OUT_IS_FP16": "constexpr",
+                    },
+                    "constants": {
+                        "D": head_dim, "MAX_SPLITS": 16, "OUT_IS_FP16": out_is_fp16,
+                    },
+                }
+            )
+
+    build_gpu_aot_module(
+        output_dir=output_dir,
+        op_name="flash_attn_with_kvcache",
+        header_code=_HEADER_CODE,
+        stub_cpp_code=_STUB_CPP_CODE,
+        variants=gpu_variants,
+        launch_fn_code=_GPU_LAUNCH_FN_CODE,
+    )
