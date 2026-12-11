@@ -1,9 +1,18 @@
 import itertools
+import sys
+from pathlib import Path
 
 import ninetoothed
 import ninetoothed.language as ntl
 
+_NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+if _NINETOOTHED_DIR not in sys.path:
+    sys.path.insert(0, _NINETOOTHED_DIR)
+
+from target_config import rms_norm_num_warps  # noqa: E402
+
 _BLOCK_SIZE = 4096
+_NUM_WARPS = rms_norm_num_warps(_BLOCK_SIZE)
 
 _DTYPES = ("float32", "float16", "bfloat16")
 
@@ -17,7 +26,7 @@ _CONFIGS = tuple(
             "dtype": dtype,
             "block_size": _BLOCK_SIZE,
         },
-        {"num_warps": 8},
+        {"num_warps": _NUM_WARPS},
     )
     for ndim, dtype in itertools.product(
         _DEFAULT_NDIMS,
