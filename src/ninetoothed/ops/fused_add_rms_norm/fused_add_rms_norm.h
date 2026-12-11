@@ -13,16 +13,16 @@
 
 namespace infini::ops {
 
-template <>
-class Operator<FusedAddRmsNorm, Device::Type::kNvidia, 9>
-    : public FusedAddRmsNorm {
+namespace detail {
+
+class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
  public:
   using FusedAddRmsNorm::FusedAddRmsNorm;
   using FusedAddRmsNorm::operator();
 
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, float) {
-    return input.ndim() >= 2 && input.ndim() <= 4 && input.size(-1) <= 1024 &&
+    return input.ndim() >= 2 && input.ndim() <= 4 && input.size(-1) <= 4096 &&
            input.dtype() == residual.dtype() &&
            ninetoothed::DataTypeIndex(input.dtype()) >= 0 &&
            (!weight.has_value() || weight->dtype() == input.dtype());
@@ -76,6 +76,28 @@ class Operator<FusedAddRmsNorm, Device::Type::kNvidia, 9>
     assert(result == 0 && "NineToothed `FusedAddRmsNorm` launch failed");
   }
 };
+
+}  // namespace detail
+
+#ifdef WITH_NVIDIA
+template <>
+class Operator<FusedAddRmsNorm, Device::Type::kNvidia, 9>
+    : public detail::NineToothedFusedAddRmsNormImpl {
+ public:
+  using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;
+  using detail::NineToothedFusedAddRmsNormImpl::operator();
+};
+#endif
+
+#ifdef WITH_METAX
+template <>
+class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
+    : public detail::NineToothedFusedAddRmsNormImpl {
+ public:
+  using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;
+  using detail::NineToothedFusedAddRmsNormImpl::operator();
+};
+#endif
 
 }  // namespace infini::ops
 
