@@ -11,12 +11,14 @@ if _NINETOOTHED_DIR not in sys.path:
 
 from target_config import rms_norm_num_warps  # noqa: E402
 
-_BLOCK_SIZE = 4096
-_NUM_WARPS = rms_norm_num_warps(_BLOCK_SIZE)
-
 _DTYPES = ("float32", "float16", "bfloat16")
 
 _DEFAULT_NDIMS = (2, 3, 4)
+
+_BUCKETS = (
+    (0, 1024, rms_norm_num_warps(1024)),
+    (1, 4096, rms_norm_num_warps(4096)),
+)
 
 _CONFIGS = tuple(
     (
@@ -24,18 +26,20 @@ _CONFIGS = tuple(
         {
             "ndim": ndim,
             "dtype": dtype,
-            "block_size": _BLOCK_SIZE,
+            "bucket": bucket_id,
+            "block_size": block_size,
         },
-        {"num_warps": _NUM_WARPS},
+        {"num_warps": num_warps},
     )
-    for ndim, dtype in itertools.product(
+    for ndim, dtype, (bucket_id, block_size, num_warps) in itertools.product(
         _DEFAULT_NDIMS,
         (getattr(ninetoothed, name) for name in _DTYPES),
+        _BUCKETS,
     )
 )
 
 
-def premake(ndim, dtype=None, block_size=None):
+def premake(ndim, dtype=None, bucket=0, block_size=None):
     if block_size is None:
         raise ValueError("FusedAddRmsNorm requires an explicit block size")
 
