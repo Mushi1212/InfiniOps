@@ -30,6 +30,8 @@ def _nt_flash_decode_kernel(
     H,
     ngroup,
     has_block_table,
+    stride_bt_b,
+    page_size,
     scale,
     D: tl.constexpr,
     BLOCK_N: tl.constexpr,
@@ -40,7 +42,6 @@ def _nt_flash_decode_kernel(
     h = pid % H
     h_kv = h // ngroup
     seqlen = tl.load(Seqlens_ptr + b)
-    block_idx = tl.load(BlockTable_ptr + b) if has_block_table != 0 else b
 
     offs_d = tl.arange(0, D)
     q = tl.load(Q_ptr + b * stride_qb + h * stride_qh + offs_d).to(tl.float32)
@@ -49,12 +50,18 @@ def _nt_flash_decode_kernel(
     l_i = 0.0
     acc = tl.zeros([D], dtype=tl.float32)
 
-    k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
-    v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
-
     for start_n in range(0, seqlen, BLOCK_N):
-        offs_n = start_n + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < seqlen
+        logical_block = start_n // page_size
+        page_off = start_n % page_size
+        block_idx = (
+            tl.load(BlockTable_ptr + b * stride_bt_b + logical_block)
+            if has_block_table != 0
+            else b
+        )
+        k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
+        v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
+        offs_n = page_off + tl.arange(0, BLOCK_N)
+        mask_n = (start_n + tl.arange(0, BLOCK_N)) < seqlen
         k = tl.load(
             k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
             mask=mask_n[:, None],
@@ -102,6 +109,8 @@ def _nt_flash_decode_splitk_stage1(
     H,
     ngroup,
     has_block_table,
+    stride_bt_b,
+    page_size,
     scale,
     num_splits,
     D: tl.constexpr,
@@ -113,7 +122,6 @@ def _nt_flash_decode_splitk_stage1(
     h = pid_bh % H
     h_kv = h // ngroup
     seqlen = tl.load(Seqlens_ptr + b)
-    block_idx = tl.load(BlockTable_ptr + b) if has_block_table != 0 else b
 
     num_tiles = (seqlen + BLOCK_N - 1) // BLOCK_N
     tiles_per_split = (num_tiles + num_splits - 1) // num_splits
@@ -134,12 +142,19 @@ def _nt_flash_decode_splitk_stage1(
     l_i = 0.0
     acc = tl.zeros([D], dtype=tl.float32)
 
-    k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
-    v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
-
     for t in range(tile_start, tile_end):
-        offs_n = t * BLOCK_N + tl.arange(0, BLOCK_N)
-        mask_n = offs_n < seqlen
+        start_n = t * BLOCK_N
+        logical_block = start_n // page_size
+        page_off = start_n % page_size
+        block_idx = (
+            tl.load(BlockTable_ptr + b * stride_bt_b + logical_block)
+            if has_block_table != 0
+            else b
+        )
+        k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
+        v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
+        offs_n = page_off + tl.arange(0, BLOCK_N)
+        mask_n = (start_n + tl.arange(0, BLOCK_N)) < seqlen
         k = tl.load(
             k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
             mask=mask_n[:, None],
@@ -163,6 +178,113 @@ def _nt_flash_decode_splitk_stage1(
     tl.store(MidM_ptr + mid_ml_idx, m_i)
     tl.store(MidL_ptr + mid_ml_idx, l_i)
     tl.store(MidO_ptr + mid_ml_idx * D + offs_d, acc)
+
+
+
+@triton.jit
+def _nt_flash_decode_gqa_splitk_stage1(
+    Q_ptr,
+    K_ptr,
+    V_ptr,
+    MidO_ptr,
+    MidM_ptr,
+    MidL_ptr,
+    Seqlens_ptr,
+    BlockTable_ptr,
+    stride_qb,
+    stride_qh,
+    stride_kb,
+    stride_ks,
+    stride_kh,
+    stride_vb,
+    stride_vs,
+    stride_vh,
+    H_KV,
+    ngroup,
+    has_block_table,
+    stride_bt_b,
+    page_size,
+    scale,
+    num_splits,
+    D: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_G: tl.constexpr,
+    OUT_IS_FP16: tl.constexpr,
+):
+    pid_bhkv = tl.program_id(0)
+    pid_s = tl.program_id(1)
+    b = pid_bhkv // H_KV
+    h_kv = pid_bhkv % H_KV
+    seqlen = tl.load(Seqlens_ptr + b)
+
+    num_tiles = (seqlen + BLOCK_N - 1) // BLOCK_N
+    tiles_per_split = (num_tiles + num_splits - 1) // num_splits
+    tile_start = pid_s * tiles_per_split
+    tile_end = tl.minimum(tile_start + tiles_per_split, num_tiles)
+
+    offs_g = tl.arange(0, BLOCK_G)
+    mask_g = offs_g < ngroup
+    h_q = h_kv * ngroup + offs_g
+    mid_base = (b * (H_KV * ngroup) + h_q) * num_splits + pid_s
+    if tile_start >= tile_end:
+        tl.store(MidM_ptr + mid_base, -float("inf"), mask=mask_g)
+        tl.store(MidL_ptr + mid_base, 0.0, mask=mask_g)
+        return
+
+    offs_d = tl.arange(0, D)
+    tl.max_contiguous(offs_d, D)
+    q_raw = tl.load(
+        Q_ptr + b * stride_qb + h_q[:, None] * stride_qh + offs_d[None, :],
+        mask=mask_g[:, None],
+        other=0.0,
+    )
+    q = q_raw.to(tl.float16) if OUT_IS_FP16 else q_raw.to(tl.bfloat16)
+
+    m_i = tl.full([BLOCK_G], -float("inf"), dtype=tl.float32)
+    l_i = tl.zeros([BLOCK_G], dtype=tl.float32)
+    acc = tl.zeros([BLOCK_G, D], dtype=tl.float32)
+
+    for t in range(tile_start, tile_end):
+        start_n = t * BLOCK_N
+        logical_block = start_n // page_size
+        page_off = start_n % page_size
+        block_idx = (
+            tl.load(BlockTable_ptr + b * stride_bt_b + logical_block)
+            if has_block_table != 0
+            else b
+        )
+        k_base = K_ptr + block_idx * stride_kb + h_kv * stride_kh
+        v_base = V_ptr + block_idx * stride_vb + h_kv * stride_vh
+        offs_n = page_off + tl.arange(0, BLOCK_N)
+        mask_n = (start_n + tl.arange(0, BLOCK_N)) < seqlen
+        k = tl.load(
+            k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        )
+        scores = tl.dot(q, tl.trans(k)).to(tl.float32) * scale
+        scores = tl.where(mask_n[None, :], scores, -float("inf"))
+        m_ij = tl.max(scores, axis=1)
+        m_new = tl.maximum(m_i, m_ij)
+        alpha = tl.exp(m_i - m_new)
+        p = tl.exp(scores - m_new[:, None])
+        l_i = l_i * alpha + tl.sum(p, axis=1)
+        v = tl.load(
+            v_base + offs_n[:, None] * stride_vs + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        )
+        p_cast = p.to(tl.float16) if OUT_IS_FP16 else p.to(tl.bfloat16)
+        acc = acc * alpha[:, None] + tl.dot(p_cast, v).to(tl.float32)
+        m_i = m_new
+
+    tl.store(MidM_ptr + mid_base, m_i, mask=mask_g)
+    tl.store(MidL_ptr + mid_base, l_i, mask=mask_g)
+    tl.store(
+        MidO_ptr + mid_base[:, None] * D + offs_d[None, :],
+        acc,
+        mask=mask_g[:, None],
+    )
 
 
 @triton.jit
@@ -224,7 +346,8 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
     int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
     int32_t stride_ob, int32_t stride_oh,
-    float scale, int32_t has_block_table);
+    float scale, int32_t has_block_table,
+    int32_t stride_bt_b, int32_t page_size);
 
 #endif
 """
@@ -234,7 +357,7 @@ extern "C" int launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
     void*, const void*, const void*, const void*, void*, const void*,
     const void*, void*, size_t, int32_t, int32_t, int32_t, int32_t, int32_t,
     int32_t, int32_t, int32_t, int32_t, int32_t,
-    int32_t, int32_t, int32_t, int32_t, int32_t, float, int32_t) {
+    int32_t, int32_t, int32_t, int32_t, int32_t, float, int32_t, int32_t, int32_t) {
   return -1;
 }
 """
@@ -248,8 +371,11 @@ _LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn_wit
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
     int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
     int32_t stride_ob, int32_t stride_oh,
-    float scale, int32_t has_block_table) {{
+    float scale, int32_t has_block_table,
+    int32_t stride_bt_b, int32_t page_size) {{
   (void)workspace;
+  (void)stride_bt_b;
+  (void)page_size;
   (void)workspace_bytes;
   EnsureRegistered();
   const void* stub = nullptr;
@@ -318,9 +444,11 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
     int32_t stride_kb, int32_t stride_ks, int32_t stride_kh,
     int32_t stride_vb, int32_t stride_vs, int32_t stride_vh,
     int32_t stride_ob, int32_t stride_oh,
-    float scale, int32_t has_block_table) {{
+    float scale, int32_t has_block_table,
+    int32_t stride_bt_b, int32_t page_size) {{
   int single_idx = -1;
   int s1_idx = -1;
+  int gqa_s1_idx = -1;
   int s2_idx = -1;
 {dispatch_cases}
 
@@ -336,7 +464,7 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
   auto align_up_256 = [](size_t n) -> size_t {{
     return (n + 255ULL) & ~255ULL;
   }};
-  if (bh > 0 && bh < 128 && workspace != nullptr && s1_idx >= 0 && s2_idx >= 0) {{
+  if (bh > 0 && workspace != nullptr && s2_idx >= 0) {{
     int32_t num_splits = (bh <= 32) ? 16 : 8;
     const size_t mid_o_bytes = align_up_256(
         static_cast<size_t>(bh) * static_cast<size_t>(num_splits) *
@@ -351,23 +479,40 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
       void* mid_o = base;
       void* mid_m = base + mid_o_bytes;
       void* mid_l = base + mid_o_bytes + mid_ml_bytes;
-      void* s1_args[] = {{
-          &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
-          &stride_qb, &stride_qh,
-          &stride_kb, &stride_ks, &stride_kh,
-          &stride_vb, &stride_vs, &stride_vh,
-          &H, &ngroup, &has_block_table, &scale, &num_splits,
-      }};
-      int rc = LaunchVariant(s1_idx, stream, static_cast<uint32_t>(bh),
-                             static_cast<uint32_t>(num_splits), 1, s1_args,
-                             sizeof(s1_args) / sizeof(s1_args[0]));
-      if (rc != 0) return rc;
-      void* s2_args[] = {{
-          &mid_o, &mid_m, &mid_l, &o_arg,
-          &stride_ob, &stride_oh, &H, &num_splits,
-      }};
-      return LaunchVariant(s2_idx, stream, static_cast<uint32_t>(bh), 1, 1,
-                           s2_args, sizeof(s2_args) / sizeof(s2_args[0]));
+      int rc = -1;
+      if (bh >= 128 && ngroup >= 2 && ngroup <= 16 && gqa_s1_idx >= 0) {{
+        int32_t h_kv = H_KV;
+        void* gqa_args[] = {{
+            &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
+            &stride_qb, &stride_qh,
+            &stride_kb, &stride_ks, &stride_kh,
+            &stride_vb, &stride_vs, &stride_vh,
+            &h_kv, &ngroup, &has_block_table, &stride_bt_b, &page_size,
+            &scale, &num_splits,
+        }};
+        rc = LaunchVariant(gqa_s1_idx, stream, static_cast<uint32_t>(B * H_KV),
+                           static_cast<uint32_t>(num_splits), 1, gqa_args,
+                           sizeof(gqa_args) / sizeof(gqa_args[0]));
+      }} else if (bh < 128 && s1_idx >= 0) {{
+        void* s1_args[] = {{
+            &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
+            &stride_qb, &stride_qh,
+            &stride_kb, &stride_ks, &stride_kh,
+            &stride_vb, &stride_vs, &stride_vh,
+            &H, &ngroup, &has_block_table, &stride_bt_b, &page_size, &scale, &num_splits,
+        }};
+        rc = LaunchVariant(s1_idx, stream, static_cast<uint32_t>(bh),
+                           static_cast<uint32_t>(num_splits), 1, s1_args,
+                           sizeof(s1_args) / sizeof(s1_args[0]));
+      }}
+      if (rc == 0) {{
+        void* s2_args[] = {{
+            &mid_o, &mid_m, &mid_l, &o_arg,
+            &stride_ob, &stride_oh, &H, &num_splits,
+        }};
+        return LaunchVariant(s2_idx, stream, static_cast<uint32_t>(bh), 1, 1,
+                             s2_args, sizeof(s2_args) / sizeof(s2_args[0]));
+      }}
     }}
   }}
 
@@ -378,7 +523,7 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
       &stride_kb, &stride_ks, &stride_kh,
       &stride_vb, &stride_vs, &stride_vh,
       &stride_ob, &stride_oh,
-      &H, &ngroup, &has_block_table, &scale,
+      &H, &ngroup, &has_block_table, &stride_bt_b, &page_size, &scale,
   }};
   return LaunchVariant(single_idx, stream, static_cast<uint32_t>(bh), 1, 1,
                        single_args, sizeof(single_args) / sizeof(single_args[0]));
@@ -450,7 +595,7 @@ def build(output_dir):
                     "dispatch_var": "single_idx",
                     "dispatch_cond": cond,
                     "divisible_by_16": single_div16,
-                    "num_warps": 4,
+                    "num_warps": 2,
                     "num_stages": 2,
                     "signature": {
                         "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
@@ -461,12 +606,13 @@ def build(output_dir):
                         "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
                         "stride_ob": "i32", "stride_oh": "i32",
                         "H": "i32", "ngroup": "i32", "has_block_table": "i32",
+                        "stride_bt_b": "i32", "page_size": "i32",
                         "scale": "fp32",
                         "D": "constexpr", "BLOCK_N": "constexpr",
                         "OUT_IS_FP16": "constexpr",
                     },
                     "constants": {
-                        "D": head_dim, "BLOCK_N": 64, "OUT_IS_FP16": out_is_fp16,
+                        "D": head_dim, "BLOCK_N": 32, "OUT_IS_FP16": out_is_fp16,
                     },
                 }
             )
@@ -486,10 +632,38 @@ def build(output_dir):
                         "stride_kb": "i32", "stride_ks": "i32", "stride_kh": "i32",
                         "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
                         "H": "i32", "ngroup": "i32", "has_block_table": "i32",
+                        "stride_bt_b": "i32", "page_size": "i32",
                         "scale": "fp32", "num_splits": "i32",
                         "D": "constexpr", "BLOCK_N": "constexpr",
                     },
                     "constants": {"D": head_dim, "BLOCK_N": 64},
+                }
+            )
+            gpu_variants.append(
+                {
+                    "kernel_fn": _nt_flash_decode_gqa_splitk_stage1,
+                    "dispatch_var": "gqa_s1_idx",
+                    "dispatch_cond": cond,
+                    "divisible_by_16": s1_div16,
+                    "num_warps": 2,
+                    "num_stages": 1,
+                    "signature": {
+                        "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
+                        "MidO_ptr": "*fp32", "MidM_ptr": "*fp32", "MidL_ptr": "*fp32",
+                        "Seqlens_ptr": "*i32", "BlockTable_ptr": "*i32",
+                        "stride_qb": "i32", "stride_qh": "i32",
+                        "stride_kb": "i32", "stride_ks": "i32", "stride_kh": "i32",
+                        "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
+                        "H_KV": "i32", "ngroup": "i32", "has_block_table": "i32",
+                        "stride_bt_b": "i32", "page_size": "i32",
+                        "scale": "fp32", "num_splits": "i32",
+                        "D": "constexpr", "BLOCK_N": "constexpr",
+                        "BLOCK_G": "constexpr", "OUT_IS_FP16": "constexpr",
+                    },
+                    "constants": {
+                        "D": head_dim, "BLOCK_N": 32, "BLOCK_G": 16,
+                        "OUT_IS_FP16": out_is_fp16,
+                    },
                 }
             )
             gpu_variants.append(

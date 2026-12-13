@@ -77,10 +77,16 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
       return false;
     }
     if (q.size(2) % k_cache.size(2) != 0) return false;
+    if (k_cache.size(1) <= 0 || k_cache.size(1) != v_cache.size(1)) {
+      return false;
+    }
     if (block_table.has_value()) {
-      if (block_table->ndim() != 2 || block_table->size(1) != 1 ||
+      if (block_table->ndim() != 2 || block_table->size(1) < 1 ||
           block_table->dtype() != DataType::kInt32 ||
           !block_table->IsContiguous()) {
+        return false;
+      }
+      if (block_table->size(1) > 1 && k_cache.size(1) % 64 != 0) {
         return false;
       }
     }
@@ -195,6 +201,9 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         softmax_scale.value_or(1.0 / std::sqrt(static_cast<double>(D))));
     const int32_t has_bt = block_table.has_value() ? 1 : 0;
     const void* bt_ptr = has_bt ? block_table->data() : nullptr;
+    const int32_t stride_bt_b =
+        has_bt ? static_cast<int32_t>(block_table->strides()[0]) : 0;
+    const int32_t page_size = static_cast<int32_t>(k_cache.size(1));
 
     const int rc = launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
         stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
@@ -209,7 +218,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         static_cast<int32_t>(v_cache.strides()[1]),
         static_cast<int32_t>(v_cache.strides()[2]),
         static_cast<int32_t>(out.strides()[0]),
-        static_cast<int32_t>(out.strides()[2]), scale, has_bt);
+        static_cast<int32_t>(out.strides()[2]), scale, has_bt,
+        stride_bt_b, page_size);
     assert(rc == 0);
     (void)rc;
   }
@@ -223,7 +233,7 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     if (q.ndim() != 4) return 0;
     const std::size_t bh = q.size(0) * q.size(2);
     const std::size_t d = q.size(3);
-    if (bh == 0 || bh >= 128 || d == 0) return 0;
+    if (bh == 0 || d == 0) return 0;
     const std::size_t num_splits = (bh <= 32) ? 16U : 8U;
     const std::size_t mid_o_bytes = AlignUp256(bh * num_splits * d * sizeof(float));
     const std::size_t mid_ml_bytes = AlignUp256(bh * num_splits * sizeof(float));
