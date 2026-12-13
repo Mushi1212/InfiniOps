@@ -8,6 +8,8 @@ namespace infini::ops {
 
 class SiluAndMul : public Operator<SiluAndMul> {
  public:
+  static constexpr bool kAutomaticDefault = true;
+
   SiluAndMul(const Tensor input, Tensor out)
       : ndim_{out.ndim()},
         output_size_{out.numel()},

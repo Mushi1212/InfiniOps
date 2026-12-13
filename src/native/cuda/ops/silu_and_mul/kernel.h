@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -18,6 +19,38 @@ namespace infini::ops {
 template <typename Backend>
 class CudaSiluAndMul : public SiluAndMul {
  public:
+  static bool supports(const Config& config, const Tensor input, Tensor out) {
+    if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
+                  Backend::kDeviceType == Device::Type::kNvidia) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          detail::ListContains(
+              static_cast<std::size_t>(9),
+              typename ActiveImplementations<SiluAndMul,
+                                             Backend::kDeviceType>::type{})) {
+        const bool dtype_ok = input.dtype() == DataType::kFloat16 ||
+                              input.dtype() == DataType::kBFloat16 ||
+                              input.dtype() == DataType::kFloat32;
+        const auto hidden_size = out.size(-1);
+        const auto num_rows = hidden_size == 0 ? 0 : out.numel() / hidden_size;
+        const bool nt_ok =
+            input.IsContiguous() && out.IsContiguous() &&
+            input.dtype() == out.dtype() && dtype_ok &&
+            hidden_size > 0 && (hidden_size % 16) == 0 &&
+            hidden_size <= static_cast<Tensor::Size>(
+                               std::numeric_limits<int32_t>::max() / 2) &&
+            num_rows > 0 &&
+            num_rows <= static_cast<Tensor::Size>(
+                            std::numeric_limits<uint32_t>::max()) &&
+            (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
+            (reinterpret_cast<std::uintptr_t>(out.data()) % 16) == 0;
+        if (nt_ok) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   CudaSiluAndMul(const Tensor input, Tensor out) : SiluAndMul{input, out} {
     if (output_size_ == 0 || (is_input_contiguous_ && is_out_contiguous_))
       return;
