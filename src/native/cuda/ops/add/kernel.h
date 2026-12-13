@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -20,6 +21,60 @@ namespace infini::ops {
 template <typename Backend>
 class CudaAdd : public Add {
  public:
+  static bool supports(const Config& config, const Tensor input,
+                       const Tensor other, double, Tensor out) {
+    if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
+                  Backend::kDeviceType == Device::Type::kNvidia) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          detail::ListContains(
+              static_cast<std::size_t>(9),
+              typename ActiveImplementations<Add, Backend::kDeviceType>::type{})) {
+        const bool dtype_ok = input.dtype() == DataType::kFloat16 ||
+                              input.dtype() == DataType::kBFloat16 ||
+                              input.dtype() == DataType::kFloat32;
+        const auto n = out.numel();
+        const bool base_ok =
+            input.IsContiguous() && out.IsContiguous() &&
+            input.dtype() == other.dtype() && input.dtype() == out.dtype() &&
+            dtype_ok && n > 0 &&
+            (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
+            (reinterpret_cast<std::uintptr_t>(other.data()) % 16) == 0 &&
+            (reinterpret_cast<std::uintptr_t>(out.data()) % 16) == 0;
+        if (base_ok) {
+          const bool flat_ok =
+              input.shape() == out.shape() && other.shape() == out.shape() &&
+              other.IsContiguous() &&
+              ((n + 1023) / 1024) <=
+                  static_cast<Tensor::Size>(
+                      std::numeric_limits<uint32_t>::max());
+          bool bcast_ok = false;
+          if (!flat_ok && out.ndim() >= 2 && input.shape() == out.shape() &&
+              other.ndim() > 0 && other.IsContiguous()) {
+            const auto c = out.size(-1);
+            if (c > 0 && (c % 16) == 0 &&
+                c <= static_cast<Tensor::Size>(
+                         std::numeric_limits<int32_t>::max()) &&
+                other.size(-1) == c && other.numel() == c) {
+              const auto num_rows = n / c;
+              bcast_ok = num_rows > 0 &&
+                         num_rows <= static_cast<Tensor::Size>(
+                                         std::numeric_limits<uint32_t>::max());
+            }
+          }
+          if (flat_ok || bcast_ok) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  static bool supports(const Config& config, const Tensor input,
+                       const Tensor other, Tensor out) {
+    return supports(config, input, other, 1.0, out);
+  }
+
   CudaAdd(const Tensor input, const Tensor other, const double alpha,
           Tensor out)
       : Add{input, other, alpha, out} {

@@ -11,6 +11,8 @@ namespace infini::ops {
 
 class Add : public Operator<Add> {
  public:
+  static constexpr bool kAutomaticDefault = true;
+
   Add(const Tensor input, const Tensor other, const double alpha, Tensor out)
       : ndim_{out.ndim()},
         output_size_{out.numel()},
