@@ -19,6 +19,33 @@ class CudaFusedAddRmsNorm : public FusedAddRmsNorm {
  public:
   using FusedAddRmsNorm::FusedAddRmsNorm;
 
+  static bool supports(const Config& config, Tensor input, Tensor residual,
+                       const std::optional<Tensor> weight, float) {
+    if constexpr (Backend::kDeviceType == Device::Type::kMetax) {
+      constexpr Tensor::Size kMetaxNineToothedMaxTokens = 128;
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          detail::ListContains(
+              static_cast<std::size_t>(9),
+              typename ActiveImplementations<FusedAddRmsNorm,
+                                             Backend::kDeviceType>::type{})) {
+        const auto dim = input.size(-1);
+        const auto num_tokens = dim == 0 ? 0 : input.numel() / dim;
+        const bool dtype_supported =
+            input.dtype() == DataType::kFloat16 ||
+            input.dtype() == DataType::kBFloat16 ||
+            input.dtype() == DataType::kFloat32;
+        const bool nt_supported =
+            input.ndim() >= 2 && input.ndim() <= 4 && dim > 0 && dim <= 4096 &&
+            dtype_supported && input.dtype() == residual.dtype() &&
+            (!weight.has_value() || weight->dtype() == input.dtype());
+        if (nt_supported && num_tokens <= kMetaxNineToothedMaxTokens) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   void operator()(Tensor input, Tensor residual,
                   const std::optional<Tensor> weight, float) const override {
     auto cuda_stream =
