@@ -11,6 +11,8 @@ namespace infini::ops {
 
 class FusedAddRmsNorm : public Operator<FusedAddRmsNorm> {
  public:
+  static constexpr bool kAutomaticDefault = true;
+
   FusedAddRmsNorm(Tensor input, Tensor residual,
                   const std::optional<Tensor> weight, float epsilon)
       : input_strides_{input.strides()},
