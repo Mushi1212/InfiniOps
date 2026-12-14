@@ -43,9 +43,13 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
         window_size[1] != -1) {
       return false;
     }
-    if (max_seqlen_q <= 0 || max_seqlen_q > kMaxShortSeqLen ||
-        max_seqlen_k <= 0 || max_seqlen_k > kMaxShortSeqLen) {
+    if (max_seqlen_q <= 0 || max_seqlen_k <= 0) {
       return false;
+    }
+    if constexpr (device_type == Device::Type::kMetax) {
+      if (max_seqlen_q > kMaxShortSeqLen || max_seqlen_k > kMaxShortSeqLen) {
+        return false;
+      }
     }
     const auto d = q.size(2);
     if ((d != 64 && d != 128) || k.size(-1) != d || v.size(-1) != d ||
