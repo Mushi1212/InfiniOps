@@ -24,7 +24,8 @@ class CudaAdd : public Add {
   static bool supports(const Config& config, const Tensor input,
                        const Tensor other, double, Tensor out) {
     if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
-                  Backend::kDeviceType == Device::Type::kNvidia) {
+                  Backend::kDeviceType == Device::Type::kNvidia ||
+                  Backend::kDeviceType == Device::Type::kIluvatar) {
       if (config.implementation_index() == Config::kAutomaticImplementation &&
           detail::ListContains(
               static_cast<std::size_t>(9),

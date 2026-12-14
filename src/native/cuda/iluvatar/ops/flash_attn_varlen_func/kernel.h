@@ -11,6 +11,10 @@
 #include "native/cuda/iluvatar/runtime_.h"
 #include "native/cuda/ops/paged_attention_prefill_infinilm/kernel.h"
 
+#ifdef WITH_NINETOOTHED
+#include "ninetoothed/ops/flash_attn_varlen_func/flash_attn_varlen_func.h"
+#endif
+
 namespace infini::ops {
 namespace flash_attn_varlen_func_iluvatar_detail {
 
@@ -41,6 +45,18 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar>
  public:
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
   using FlashAttnVarlenFunc::operator();
+
+  template <typename... Args>
+  static bool supports(const Config& config, Args&&... args) {
+#ifdef WITH_NINETOOTHED
+    if (config.implementation_index() == Config::kAutomaticImplementation &&
+        NineToothedFlashAttnVarlenFunc<Device::Type::kIluvatar>::supports(
+            args...)) {
+      return false;
+    }
+#endif
+    return FlashAttnVarlenFunc::supports(std::forward<Args>(args)...);
+  }
 
   void operator()(const Tensor q, const Tensor k, const Tensor v,
                   const Tensor cu_seqlens_q, const Tensor cu_seqlens_k,

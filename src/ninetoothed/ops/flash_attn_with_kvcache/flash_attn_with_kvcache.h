@@ -263,6 +263,16 @@ class Operator<FlashAttnWithKvcache, Device::Type::kNvidia, 9>
 };
 #endif
 
+#if defined(WITH_ILUVATAR)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kIluvatar> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kIluvatar>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
 }  // namespace infini::ops
 
 #endif

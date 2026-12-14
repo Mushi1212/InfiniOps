@@ -96,7 +96,7 @@ def build(output_dir):
         )
     except Exception:
         backend = ""
-    num_warps = 1 if (backend in ("metax", "maca") or bool(os.environ.get("MACA_PATH"))) else 4
+    num_warps = 1 if (backend in ("metax", "maca") or bool(os.environ.get("MACA_PATH")) or "64" in os.environ.get("NINETOOTHED_TRITON_TARGET", "")) else 4
 
     div16 = ("In_ptr", "Out_ptr", "in_row_stride", "out_row_stride", "H")
     gpu_variants = []

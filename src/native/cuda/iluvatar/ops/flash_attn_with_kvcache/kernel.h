@@ -11,6 +11,10 @@
 #include "native/cuda/iluvatar/runtime_.h"
 #include "native/cuda/ops/paged_attention_infinilm/kernel.h"
 
+#ifdef WITH_NINETOOTHED
+#include "ninetoothed/ops/flash_attn_with_kvcache/flash_attn_with_kvcache.h"
+#endif
+
 namespace infini::ops {
 namespace flash_attn_with_kvcache_iluvatar_detail {
 
@@ -38,6 +42,18 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar>
  public:
   using FlashAttnWithKvcache::FlashAttnWithKvcache;
   using FlashAttnWithKvcache::operator();
+
+  template <typename... Args>
+  static bool supports(const Config& config, Args&&... args) {
+#ifdef WITH_NINETOOTHED
+    if (config.implementation_index() == Config::kAutomaticImplementation &&
+        NineToothedFlashAttnWithKvcache<Device::Type::kIluvatar>::supports(
+            args...)) {
+      return false;
+    }
+#endif
+    return FlashAttnWithKvcache::supports(std::forward<Args>(args)...);
+  }
 
   std::size_t workspace_size_in_bytes() const override {
     return static_cast<std::size_t>(kMaxSplits) * q_shape_[0] * q_shape_[2] *

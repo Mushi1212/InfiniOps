@@ -229,6 +229,7 @@ if(WITH_NINETOOTHED)
     endif()
 
     include("${_ninetoothed_output_dir}/manifest.cmake")
+    include_directories(${INFINI_OPS_NINETOOTHED_INCLUDE_DIRS})
     target_include_directories(infiniops PRIVATE
         ${INFINI_OPS_NINETOOTHED_INCLUDE_DIRS})
     target_sources(infiniops PRIVATE ${INFINI_OPS_NINETOOTHED_SOURCES})
@@ -283,6 +284,12 @@ if(WITH_ILUVATAR)
     # CoreX does not provide FindCUDAToolkit's CUDA::cuda_driver target. The
     # Iluvatar backend uses the runtime and BLAS APIs directly.
     target_link_libraries(infiniops PUBLIC CUDA::cudart CUDA::cublas)
+    if(WITH_NINETOOTHED)
+        find_library(ILUVATAR_CUDA_DRIVER_LIB cuda HINTS "${CUDAToolkit_LIBRARY_DIR}" /usr/local/corex/lib64)
+        if(ILUVATAR_CUDA_DRIVER_LIB)
+            target_link_libraries(infiniops PUBLIC "${ILUVATAR_CUDA_DRIVER_LIB}")
+        endif()
+    endif()
 
     list(APPEND DEVICE_LIST "iluvatar")
 endif()
@@ -1440,7 +1447,7 @@ if(GENERATE_OPERATOR_CALL_INSTANTIATIONS)
             "-I${PROJECT_SOURCE_DIR}/generated"
             "-I${PROJECT_SOURCE_DIR}/generated/include"
             ${INFINI_RT_INCLUDE_FLAGS})
-        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS)
+        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS INFINI_OPS_NINETOOTHED_INCLUDE_DIRS)
             list(APPEND _iluvatar_call_instantiation_include_flags "-I${_dir}")
         endforeach()
 
@@ -1456,6 +1463,9 @@ if(GENERATE_OPERATOR_CALL_INSTANTIATIONS)
         endif()
         if(WITH_TORCH)
             list(APPEND _iluvatar_call_instantiation_defs -DWITH_TORCH=1)
+        endif()
+        if(WITH_NINETOOTHED)
+            list(APPEND _iluvatar_call_instantiation_defs -DWITH_NINETOOTHED=1)
         endif()
         if(DEFINED TORCH_CXX11_ABI)
             list(APPEND _iluvatar_call_instantiation_defs

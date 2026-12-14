@@ -127,6 +127,16 @@ class Operator<Add, Device::Type::kMetax, 9>
 };
 #endif
 
+#ifdef WITH_ILUVATAR
+template <>
+class Operator<Add, Device::Type::kIluvatar, 9>
+    : public detail::NineToothedAddImpl {
+ public:
+  using detail::NineToothedAddImpl::NineToothedAddImpl;
+  using detail::NineToothedAddImpl::operator();
+};
+#endif
+
 }  // namespace infini::ops
 
 #endif

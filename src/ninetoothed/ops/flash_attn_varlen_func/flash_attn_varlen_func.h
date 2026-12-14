@@ -174,6 +174,16 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kNvidia, 9>
 };
 #endif
 
+#if defined(WITH_ILUVATAR)
+template <>
+class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar, 9>
+    : public NineToothedFlashAttnVarlenFunc<Device::Type::kIluvatar> {
+ public:
+  using NineToothedFlashAttnVarlenFunc<
+      Device::Type::kIluvatar>::NineToothedFlashAttnVarlenFunc;
+};
+#endif
+
 }  // namespace infini::ops
 
 #endif
