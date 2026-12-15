@@ -3,13 +3,12 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <optional>
-#include <vector>
 
 #include "base/fused_add_rms_norm.h"
 #include "data_type.h"
 #include "fused_add_rms_norm/infini_ops_ninetoothed_fused_add_rms_norm.h"
-#include "ninetoothed/tensor.h"
 
 namespace infini::ops {
 
@@ -22,59 +21,77 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
 
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, float) {
-    return input.ndim() >= 2 && input.ndim() <= 4 && input.size(-1) <= 4096 &&
-           input.dtype() == residual.dtype() &&
-           ninetoothed::DataTypeIndex(input.dtype()) >= 0 &&
-           (!weight.has_value() || weight->dtype() == input.dtype());
+    if (input.ndim() < 2 || input.shape() != residual.shape() ||
+        input.dtype() != residual.dtype()) {
+      return false;
+    }
+    const bool dtype_ok = input.dtype() == DataType::kFloat16 ||
+                          input.dtype() == DataType::kBFloat16 ||
+                          input.dtype() == DataType::kFloat32;
+    if (!dtype_ok || (weight.has_value() && weight->dtype() != input.dtype())) {
+      return false;
+    }
+    const auto dim = input.size(-1);
+    if (dim == 0 || dim > 8192 || (dim % 16) != 0) {
+      return false;
+    }
+    const auto num_tokens = input.numel() / dim;
+    if (num_tokens == 0 ||
+        num_tokens >
+            static_cast<Tensor::Size>(std::numeric_limits<uint32_t>::max())) {
+      return false;
+    }
+    if (input.stride(-1) != 1 || residual.stride(-1) != 1) {
+      return false;
+    }
+    const auto stride_in = input.stride(input.ndim() - 2);
+    const auto stride_res = residual.stride(residual.ndim() - 2);
+    if (stride_in <= 0 || stride_res <= 0 || (stride_in % 16) != 0 ||
+        (stride_res % 16) != 0) {
+      return false;
+    }
+    if ((reinterpret_cast<std::uintptr_t>(input.data()) % 16) != 0 ||
+        (reinterpret_cast<std::uintptr_t>(residual.data()) % 16) != 0) {
+      return false;
+    }
+    if (weight.has_value()) {
+      if (weight->ndim() != 1 || weight->size(0) != dim ||
+          weight->stride(0) != 1 ||
+          (reinterpret_cast<std::uintptr_t>(weight->data()) % 16) != 0) {
+        return false;
+      }
+    }
+    return true;
   }
+
+  bool capture_safe() const override { return true; }
 
   void operator()(Tensor input, Tensor residual,
                   const std::optional<Tensor> weight,
                   float epsilon) const override {
-    assert((input.ndim() == 2 || input.ndim() == 3 || input.ndim() == 4) &&
-           "NineToothed `FusedAddRmsNorm` currently supports rank-2, rank-3, "
-           "and rank-4 tensors");
-
-    std::vector<std::uint64_t> weight_sizes;
-    std::vector<std::int64_t> weight_strides;
-    double eps_value = static_cast<double>(epsilon);
-    std::int64_t num_normalized_elements =
-        static_cast<std::int64_t>(input.size(-1));
-    std::uint64_t empty_shape[1] = {};
-    std::int64_t empty_strides[1] = {};
-
-    weight_sizes.assign(input.shape().begin(), input.shape().end());
-    weight_strides.assign(input.ndim(), 0);
-    if (weight.has_value()) {
-      weight_strides.back() =
-          weight->strides().empty() ? 1 : weight->strides().back();
+    if (num_tokens_ == 0 || dim_ == 0) {
+      return;
     }
-
-    const int dtype_index = ninetoothed::DataTypeIndex(input.dtype());
-    assert(dtype_index >= 0 &&
+    int dtype_code = -1;
+    if (input.dtype() == DataType::kFloat16) {
+      dtype_code = 0;
+    } else if (input.dtype() == DataType::kBFloat16) {
+      dtype_code = 1;
+    } else if (input.dtype() == DataType::kFloat32) {
+      dtype_code = 2;
+    }
+    assert(dtype_code >= 0 &&
            "NineToothed `FusedAddRmsNorm` supports only float16, bfloat16, and "
            "float32");
-
-    ninetoothed::Tensor input_tensor(input);
-    ninetoothed::Tensor residual_tensor(residual);
-    ninetoothed::Tensor weight_tensor(
-        weight.has_value() ? const_cast<void*>(weight->data())
-                           : const_cast<void*>(input.data()),
-        weight_sizes.data(), weight_strides.data());
-    int32_t has_weight_value = weight.has_value() ? 1 : 0;
-    ninetoothed::Tensor has_weight_tensor(has_weight_value, empty_shape,
-                                          empty_strides);
-    ninetoothed::Tensor eps_tensor(eps_value, empty_shape, empty_strides);
-    ninetoothed::Tensor num_normalized_elements_tensor(
-        num_normalized_elements, empty_shape, empty_strides);
-
-    const int bucket = (num_normalized_elements <= 1024) ? 0 : 1;
-    auto result = launch_infini_ops_ninetoothed_fused_add_rms_norm(
-        static_cast<NineToothedStream>(stream_), input_tensor, residual_tensor,
-        weight_tensor, has_weight_tensor, eps_tensor,
-        num_normalized_elements_tensor, static_cast<int>(input.ndim()),
-        dtype_index, bucket);
-    assert(result == 0 && "NineToothed `FusedAddRmsNorm` launch failed");
+    const int64_t in_stride = input_strides_[input_strides_.size() - 2];
+    const int64_t res_stride = residual_strides_[residual_strides_.size() - 2];
+    const void* weight_ptr = weight.has_value() ? weight->data() : nullptr;
+    const int32_t has_weight = weight.has_value() ? 1 : 0;
+    const int rc = launch_infini_ops_ninetoothed_fused_add_rms_norm(
+        stream_, input.data(), residual.data(), weight_ptr,
+        static_cast<int64_t>(num_tokens_), in_stride, res_stride,
+        static_cast<int64_t>(dim_), epsilon, has_weight, dtype_code);
+    assert(rc == 0 && "NineToothed `FusedAddRmsNorm` launch failed");
   }
 };
 
@@ -93,6 +110,16 @@ class Operator<FusedAddRmsNorm, Device::Type::kNvidia, 9>
 #ifdef WITH_METAX
 template <>
 class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
+    : public detail::NineToothedFusedAddRmsNormImpl {
+ public:
+  using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;
+  using detail::NineToothedFusedAddRmsNormImpl::operator();
+};
+#endif
+
+#ifdef WITH_ILUVATAR
+template <>
+class Operator<FusedAddRmsNorm, Device::Type::kIluvatar, 9>
     : public detail::NineToothedFusedAddRmsNormImpl {
  public:
   using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;

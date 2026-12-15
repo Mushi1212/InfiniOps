@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 #include "base/fused_add_rms_norm.h"
@@ -21,8 +22,9 @@ class CudaFusedAddRmsNorm : public FusedAddRmsNorm {
 
   static bool supports(const Config& config, Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, float) {
-    if constexpr (Backend::kDeviceType == Device::Type::kMetax) {
-      constexpr Tensor::Size kMetaxNineToothedMaxTokens = 128;
+    if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
+                  Backend::kDeviceType == Device::Type::kNvidia ||
+                  Backend::kDeviceType == Device::Type::kIluvatar) {
       if (config.implementation_index() == Config::kAutomaticImplementation &&
           detail::ListContains(
               static_cast<std::size_t>(9),
@@ -34,12 +36,37 @@ class CudaFusedAddRmsNorm : public FusedAddRmsNorm {
             input.dtype() == DataType::kFloat16 ||
             input.dtype() == DataType::kBFloat16 ||
             input.dtype() == DataType::kFloat32;
+        const bool stride_ok =
+            input.ndim() >= 2 && input.stride(-1) == 1 &&
+            residual.stride(-1) == 1 &&
+            input.stride(input.ndim() - 2) > 0 &&
+            residual.stride(residual.ndim() - 2) > 0 &&
+            (input.stride(input.ndim() - 2) % 16) == 0 &&
+            (residual.stride(residual.ndim() - 2) % 16) == 0;
+        const bool ptr_ok =
+            (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
+            (reinterpret_cast<std::uintptr_t>(residual.data()) % 16) == 0 &&
+            (!weight.has_value() ||
+             (weight->ndim() == 1 && weight->size(0) == dim &&
+              weight->stride(0) == 1 &&
+              (reinterpret_cast<std::uintptr_t>(weight->data()) % 16) == 0));
         const bool nt_supported =
-            input.ndim() >= 2 && input.ndim() <= 4 && dim > 0 && dim <= 4096 &&
+            input.shape() == residual.shape() && dim > 0 && dim <= 8192 && (dim % 16) == 0 &&
+            num_tokens > 0 &&
+            num_tokens <= static_cast<Tensor::Size>(
+                              std::numeric_limits<uint32_t>::max()) &&
             dtype_supported && input.dtype() == residual.dtype() &&
-            (!weight.has_value() || weight->dtype() == input.dtype());
-        if (nt_supported && num_tokens <= kMetaxNineToothedMaxTokens) {
-          return false;
+            (!weight.has_value() || weight->dtype() == input.dtype()) &&
+            stride_ok && ptr_ok;
+        if (nt_supported) {
+          if constexpr (Backend::kDeviceType == Device::Type::kMetax) {
+            constexpr Tensor::Size kMetaxNineToothedMaxTokens = 128;
+            if (num_tokens <= kMetaxNineToothedMaxTokens) {
+              return false;
+            }
+          } else {
+            return false;
+          }
         }
       }
     }
