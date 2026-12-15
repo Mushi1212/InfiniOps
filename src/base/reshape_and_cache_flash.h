@@ -14,6 +14,8 @@ namespace infini::ops {
 // Aligned with vLLM `_custom_ops.reshape_and_cache_flash`.
 class ReshapeAndCacheFlash : public Operator<ReshapeAndCacheFlash> {
  public:
+  static constexpr bool kAutomaticDefault = true;
+
   static bool supports(const Tensor& key, const Tensor& value,
                        const Tensor& slots, const Tensor& k_scale,
                        const Tensor& v_scale, const std::string& mode,
