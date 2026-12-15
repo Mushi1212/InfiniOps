@@ -15,6 +15,9 @@
 #include "base/flash_attn_with_kvcache.h"
 #include "native/ascend/common.h"
 #include "native/ascend/workspace_pool_.h"
+#ifdef WITH_NINETOOTHED
+#include "ninetoothed/ops/flash_attn_with_kvcache/flash_attn_with_kvcache.h"
+#endif
 #include "operator.h"
 
 #ifdef INFINILM_ENABLE_CUSTOM_PAGED_ATTENTION
@@ -57,6 +60,23 @@ template <>
 class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
     : public FlashAttnWithKvcache {
  public:
+  template <typename... Args>
+  static bool supports(const Config& config, Args&&... args) {
+#ifdef WITH_NINETOOTHED
+    if (config.implementation_index() == Config::kAutomaticImplementation &&
+        detail::ListContains(
+            static_cast<std::size_t>(9),
+            typename ActiveImplementations<FlashAttnWithKvcache,
+                                           Device::Type::kAscend>::type{})) {
+      if (NineToothedFlashAttnWithKvcache<Device::Type::kAscend>::supports(
+              std::forward<Args>(args)...)) {
+        return false;
+      }
+    }
+#endif
+    return FlashAttnWithKvcache::supports(std::forward<Args>(args)...);
+  }
+
   Operator(const Tensor q, Tensor k_cache, Tensor v_cache, Tensor out)
       : Operator(q, k_cache, v_cache, std::nullopt, std::nullopt, std::nullopt,
                  std::nullopt, std::optional<Tensor>{}, std::nullopt,

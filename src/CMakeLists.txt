@@ -233,6 +233,7 @@ if(WITH_NINETOOTHED)
     target_include_directories(infiniops PRIVATE
         ${INFINI_OPS_NINETOOTHED_INCLUDE_DIRS})
     target_sources(infiniops PRIVATE ${INFINI_OPS_NINETOOTHED_SOURCES})
+    target_compile_definitions(infiniops PUBLIC WITH_NINETOOTHED=1)
 endif()
 
 if(WITH_TRITON OR GENERATE_PYTHON_BINDINGS)

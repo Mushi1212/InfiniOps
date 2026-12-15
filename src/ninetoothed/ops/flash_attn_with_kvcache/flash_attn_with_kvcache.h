@@ -86,7 +86,9 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
           !block_table->IsContiguous()) {
         return false;
       }
-      if (block_table->size(1) > 1 && k_cache.size(1) % 64 != 0) {
+      constexpr Tensor::Size kMinPageDiv =
+          (device_type == Device::Type::kAscend) ? 128 : 64;
+      if (block_table->size(1) > 1 && k_cache.size(1) % kMinPageDiv != 0) {
         return false;
       }
     }
@@ -230,6 +232,7 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
   }
 
   static std::size_t ComputeSplitKvWorkspaceBytes(const Tensor& q) {
+    if constexpr (device_type == Device::Type::kAscend) return 0;
     if (q.ndim() != 4) return 0;
     const std::size_t bh = q.size(0) * q.size(2);
     const std::size_t d = q.size(3);
@@ -270,6 +273,16 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
  public:
   using NineToothedFlashAttnWithKvcache<
       Device::Type::kIluvatar>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
+#if defined(WITH_ASCEND)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kAscend, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kAscend> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kAscend>::NineToothedFlashAttnWithKvcache;
 };
 #endif
 
