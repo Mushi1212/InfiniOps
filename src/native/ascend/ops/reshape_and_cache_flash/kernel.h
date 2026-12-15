@@ -17,6 +17,9 @@
 #include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
+#ifdef WITH_NINETOOTHED
+#include "ninetoothed/ops/reshape_and_cache_flash/reshape_and_cache_flash.h"
+#endif
 
 #ifdef INFINI_HAS_CUSTOM_KERNELS
 #include "aclrtlaunch_reshape_and_cache_flash_strided.h"
@@ -28,6 +31,23 @@ template <>
 class Operator<ReshapeAndCacheFlash, Device::Type::kAscend>
     : public ReshapeAndCacheFlash {
  public:
+  template <typename... Args>
+  static bool supports(const Config& config, Args&&... args) {
+#ifdef WITH_NINETOOTHED
+    if (config.implementation_index() == Config::kAutomaticImplementation &&
+        detail::ListContains(
+            static_cast<std::size_t>(9),
+            typename ActiveImplementations<ReshapeAndCacheFlash,
+                                           Device::Type::kAscend>::type{})) {
+      if (Operator<ReshapeAndCacheFlash, Device::Type::kAscend, 9>::supports(
+              std::forward<Args>(args)...)) {
+        return false;
+      }
+    }
+#endif
+    return ReshapeAndCacheFlash::supports(std::forward<Args>(args)...);
+  }
+
   Operator(const Tensor key, const Tensor value, const Tensor slot_mapping,
            const Tensor k_scale, const Tensor v_scale,
            const std::string kv_cache_dtype, Tensor key_cache,

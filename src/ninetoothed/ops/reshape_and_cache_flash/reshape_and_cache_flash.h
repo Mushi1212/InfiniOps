@@ -130,6 +130,29 @@ class Operator<ReshapeAndCacheFlash, Device::Type::kIluvatar, 9>
 };
 #endif
 
+
+#ifdef WITH_ASCEND
+template <>
+class Operator<ReshapeAndCacheFlash, Device::Type::kAscend, 9>
+    : public detail::NineToothedReshapeAndCacheFlashImpl {
+ public:
+  using detail::NineToothedReshapeAndCacheFlashImpl::
+      NineToothedReshapeAndCacheFlashImpl;
+  using detail::NineToothedReshapeAndCacheFlashImpl::operator();
+
+  static bool supports(const Tensor& key, const Tensor& value,
+                       const Tensor& slots, const Tensor& k_scale,
+                       const Tensor& v_scale, const std::string& mode,
+                       const Tensor& key_cache, const Tensor& value_cache) {
+    if (slots.size(0) < 32) {
+      return false;
+    }
+    return detail::NineToothedReshapeAndCacheFlashImpl::supports(
+        key, value, slots, k_scale, v_scale, mode, key_cache, value_cache);
+  }
+};
+#endif
+
 }  // namespace infini::ops
 
 #endif
