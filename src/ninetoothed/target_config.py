@@ -77,6 +77,22 @@ def softmax_num_warps(
     return 4 if block_size <= 2048 else 8
 
 
+def elementwise_num_warps(
+    block_size: int = 1024, *, warp_size: int | None = None
+) -> int:
+    """Return ``num_warps`` for memory-bound 1D elementwise kernels (e.g. Gelu).
+
+    On wave64 GPUs (MetaX/Hygon), 1 warp (64 threads) per CTA maximizes memory
+    level parallelism with minimal launch/synchronization overhead. On wave32
+    GPUs (NVIDIA), 4 warps (128 threads) per CTA keeps SM occupancy high.
+    """
+    if warp_size is None:
+        _, warp_size = detect_target()
+    if warp_size >= 64:
+        return 1 if block_size <= 2048 else 2
+    return 4 if block_size <= 2048 else 8
+
+
 def conv2d_schedule(
     *, backend: str | None = None, warp_size: int | None = None
 ) -> tuple[int, int, int, int, int]:
