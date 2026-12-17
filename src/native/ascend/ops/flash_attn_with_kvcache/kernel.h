@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -355,8 +356,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                       const std::optional<double> softmax_scale, Tensor out,
                       aclrtStream stream) const {
     auto t_query = query_cache_.get(const_cast<void*>(q.data()));
-    auto t_key = ascend::BuildAclTensor(k_cache);
-    auto t_value = ascend::BuildAclTensor(v_cache);
+    using Descriptor = std::unique_ptr<aclTensor, decltype(&aclDestroyTensor)>;
+    Descriptor t_key(ascend::BuildAclTensor(k_cache), aclDestroyTensor);
+    Descriptor t_value(ascend::BuildAclTensor(v_cache), aclDestroyTensor);
     auto t_out = out_cache_.get(out.data());
     auto num_heads = static_cast<int64_t>(q.size(2));
     auto num_kv_heads = static_cast<int64_t>(k_cache.size(2));
@@ -367,7 +369,7 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
     uint64_t workspace_size = 0;
     ascend::CheckAcl(
         aclnnPromptFlashAttentionV3GetWorkspaceSize(
-            t_query, t_key, t_value, nullptr, nullptr, nullptr, nullptr,
+            t_query, t_key.get(), t_value.get(), nullptr, nullptr, nullptr, nullptr,
             nullptr, nullptr, nullptr, nullptr, nullptr, num_heads, scale,
             std::numeric_limits<int32_t>::max(),
             std::numeric_limits<int32_t>::max(), layout, num_kv_heads, 0, 0,

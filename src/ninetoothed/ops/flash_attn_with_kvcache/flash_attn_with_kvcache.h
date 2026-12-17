@@ -11,6 +11,11 @@
 #include "base/flash_attn_with_kvcache.h"
 #include "flash_attn_with_kvcache/infini_ops_ninetoothed_flash_attn_with_kvcache.h"
 #include "operator.h"
+#if defined(WITH_ASCEND)
+#include <stdexcept>
+#include "ascend_vision_fa/infini_ops_ninetoothed_ascend_vision_fa.h"
+#include "native/ascend/workspace_pool_.h"
+#endif
 
 namespace infini::ops {
 
@@ -44,6 +49,19 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     if constexpr (std::is_convertible_v<Lengths, int64_t>) {
       return false;
     } else {
+      if constexpr (device_type == Device::Type::kAscend) {
+        if (q.size(1) > 1) {
+          // Only full, unmasked self-attention. No cache updates or GQA.
+          return !causal && !block_table && !cache_seqlens && !k && !v &&
+                 !rotary_cos && !rotary_sin && !cache_batch_idx &&
+                 !cache_leftpad && !alibi_slopes && !softmax_lse &&
+                 !return_softmax_lse && softcap == 0.0 && num_splits == 0 &&
+                 window_size.size() == 2 && window_size[0] == -1 &&
+                 window_size[1] == -1 && q.dtype() == DataType::kBFloat16 &&
+                 q.size(3) <= 128 && q.shape() == k_cache.shape() &&
+                 q.shape() == v_cache.shape() && out.IsContiguous();
+        }
+      }
       if (!cache_seqlens.has_value() ||
           cache_seqlens->dtype() != DataType::kInt32 ||
           cache_seqlens->ndim() != 1 || !cache_seqlens->IsContiguous()) {
@@ -201,6 +219,26 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     const int32_t dtype_code = (q.dtype() == DataType::kFloat16) ? 0 : 1;
     const float scale = static_cast<float>(
         softmax_scale.value_or(1.0 / std::sqrt(static_cast<double>(D))));
+#if defined(WITH_ASCEND)
+    if constexpr (device_type == Device::Type::kAscend) {
+      if (q.size(1) > 1) {
+        int32_t strides[9];
+        int i = 0;
+        for (const auto* tensor : {&q, static_cast<const Tensor*>(&k_cache),
+                                   static_cast<const Tensor*>(&v_cache)}) {
+          for (int dim = 0; dim < 3; ++dim)
+            strides[i++] = static_cast<int32_t>(tensor->strides()[dim]);
+        }
+        auto& arena = ascend::GetWorkspacePool().Ensure(
+            stream_, vision_fa_workspace(), "vision_fa");
+        const int rc = launch_vision_fa(
+            stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
+            arena.buf, B, q.size(1), H, D, strides, scale);
+        if (rc != 0) throw std::runtime_error("Ascend vision FlashAttention launch failed");
+        return;
+      }
+    }
+#endif
     const int32_t has_bt = block_table.has_value() ? 1 : 0;
     const void* bt_ptr = has_bt ? block_table->data() : nullptr;
     const int32_t stride_bt_b =

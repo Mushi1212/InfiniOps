@@ -729,8 +729,120 @@ _ASCEND_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_a
 }}"""
 
 
+@triton.jit
+def _nt_ascend_vision_fa(
+    Q, K, V, O, B, S, H, D, qb, qs, qh, kb, ks, kh, vb, vs, vh, scale,
+    PACKED: tl.constexpr,
+):
+    M: tl.constexpr = 128
+    N: tl.constexpr = 128
+    P: tl.constexpr = 128
+    # Fold the SigLIP packed projection strides and tail masks at compile time.
+    if PACKED:
+        S = 1026
+        H = 16
+        D = 72
+        qb, kb, vb = 3545856, 3545856, 3545856
+        qs, ks, vs = 3456, 3456, 3456
+        qh, kh, vh = 72, 72, 72
+    for t in range(tl.program_id(0),B*H*tl.cdiv(S,M),tl.num_programs(0)):
+        bh=t//tl.cdiv(S,M)
+        b=bh//H
+        h=bh%H
+        i=t%tl.cdiv(S,M)*M+tl.arange(0,M)
+        d=tl.arange(0,P)
+        q=tl.load(Q+b*qb+h*qh+i[:,None]*qs+d[None,:],(i[:,None]<S)&(d[None,:]<D),0.)
+        mx=tl.full((M,),-float('inf'),tl.float32)
+        den=tl.zeros((M,),tl.float32)
+        acc=tl.zeros((M,P),tl.float32)
+        for j in range(0,tl.cdiv(S,N)):
+            n=j*N+tl.arange(0,N)
+            valid=(n[:,None]<S)&(d[None,:]<D)
+            k=tl.load(K+b*kb+h*kh+n[:,None]*ks+d[None,:],valid,0.)
+            v=tl.load(V+b*vb+h*vh+n[:,None]*vs+d[None,:],valid,0.)
+            x=tl.dot(q,tl.trans(k))*scale
+            x=tl.where(n[None,:]<S,x,-float('inf'))
+            new=tl.maximum(mx,tl.max(x,1))
+            p=tl.exp(x-new[:,None])
+            a=tl.exp(mx-new)
+            den=den*a+tl.sum(p,1)
+            acc=acc*a[:,None]+tl.dot(p.to(tl.bfloat16),v)
+            mx=new
+        tl.store(O+((b*S+i[:,None])*H+h)*D+d[None,:],acc/den[:,None],(i[:,None]<S)&(d[None,:]<D))
+
+
+_VISION_HEADER = """
+#pragma once
+#include <cstdint>
+
+uint64_t vision_fa_workspace();
+int launch_vision_fa(void* stream, const void* q, const void* k, const void* v,
+                     void* out, void* workspace, int32_t B, int32_t S,
+                     int32_t H, int32_t D, const int32_t* strides, float scale);
+"""
+
+_VISION_WS = """
+uint64_t vision_fa_workspace() {{
+  return 24 * (kWsPerBlock_0 > kWsPerBlock_1 ? kWsPerBlock_0 : kWsPerBlock_1);
+}}
+"""
+
+_VISION_LAUNCH = """
+int launch_vision_fa(void* stream, const void* q, const void* k, const void* v,
+                     void* out, void* workspace, int32_t B, int32_t S,
+                     int32_t H, int32_t D, const int32_t* strides, float scale) {{
+  // AUTO_MAP uses at most 24 Cube cores on 910B2. Each handles multiple tiles.
+  constexpr int32_t grid = 24;
+  bool packed = S == 1026 && H == 16 && D == 72;
+  for (int i = 0; i < 9; i += 3)
+    packed &= strides[i] == 3545856 && strides[i+1] == 3456 && strides[i+2] == 72;
+  EnsureRegistered();
+  const void* stub = nullptr;
+{dispatch_cases}
+  uint64_t addr = 0;
+  uint32_t len = 0;
+  if (rtGetC2cCtrlAddr(&addr, &len) != 0) return 1;
+  struct Args {{
+    uint64_t ffts;
+    void *lock, *workspace;
+    const void *q, *k, *v;
+    void* out;
+    int32_t b, s, h, d, strides[9];
+    float scale;
+    int32_t x, y, z;
+    void* debug;
+  }} args{{addr, nullptr, workspace, q, k, v, out, B, S, H, D, {{}},
+          scale, grid, 1, 1, nullptr}};
+  for (int i = 0; i < 9; ++i) args.strides[i] = strides[i];
+  return rtKernelLaunch(stub, grid, &args, sizeof(args), nullptr, stream);
+}}
+"""
+
+
+def _build_vision_fa(output_dir):
+    signature = dict.fromkeys(("Q", "K", "V", "O"), "*bf16")
+    signature.update(dict.fromkeys("B S H D qb qs qh kb ks kh vb vs vh".split(), "i32"))
+    signature.update(scale="fp32", PACKED="constexpr")
+    build_ascend_aot_module(
+        output_dir=output_dir,
+        op_name="ascend_vision_fa",
+        header_code=_VISION_HEADER,
+        stub_cpp_code="",
+        kernel_fn=_nt_ascend_vision_fa,
+        variants=[
+            dict(signature=signature, constants={"PACKED": packed},
+                 dispatch_cond="packed" if packed else "!packed")
+            for packed in (True, False)
+        ],
+        extra_cpp_preamble="",
+        workspace_fn_code=_VISION_WS,
+        launch_fn_code=_VISION_LAUNCH,
+    )
+
+
 def build(output_dir):
     if _is_ascend_triton_backend():
+        _build_vision_fa(output_dir)
         ascend_variants = []
         for dtype_code, ptr_ty, out_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
             for d_val in (64, 128):
