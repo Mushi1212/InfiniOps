@@ -6,14 +6,17 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
 #include "acl/acl.h"
 #include "aclnn/aclnn_base.h"
 #include "aclnnop/aclnn_incre_flash_attention_v4.h"
+#include "aclnnop/aclnn_prompt_flash_attention_v3.h"
 #include "base/flash_attn_with_kvcache.h"
 #include "native/ascend/common.h"
+#include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
@@ -141,8 +144,7 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                              cache_leftpad, alibi_slopes, window_size, softcap,
                              num_splits, return_softmax_lse, softmax_lse);
     Run(q, k_cache, v_cache, std::nullopt, cache_seqlens, block_table,
-        softmax_scale, out);
-    (void)causal;
+        softmax_scale, out, causal);
     (void)rotary_interleaved;
   }
 
@@ -164,8 +166,7 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                              cache_leftpad, alibi_slopes, window_size, softcap,
                              num_splits, return_softmax_lse, softmax_lse);
     Run(q, k_cache, v_cache, cache_seqlens, std::nullopt, block_table,
-        softmax_scale, out);
-    (void)causal;
+        softmax_scale, out, causal);
     (void)rotary_interleaved;
   }
 
@@ -200,11 +201,13 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                   const std::vector<int64_t>& window_size, double softcap,
                   int64_t num_splits, bool return_softmax_lse, const Tensor out,
                   const std::optional<Tensor>& softmax_lse) {
-    assert(q.size(1) == 1 &&
-           "Ascend `FlashAttnWithKvcache` supports single-token decode");
-    assert(q.IsContiguous() && k_cache.IsContiguous() &&
-           v_cache.IsContiguous() && out.IsContiguous() &&
-           "Ascend `FlashAttnWithKvcache` requires contiguous tensors");
+    const bool dense_prompt = !block_table.has_value() && q.size(1) > 1;
+    assert((dense_prompt ||
+            (q.size(1) == 1 && q.IsContiguous() &&
+             k_cache.IsContiguous() && v_cache.IsContiguous())) &&
+           out.IsContiguous() &&
+           "Ascend `FlashAttnWithKvcache`: decode requires single-token "
+           "contiguous tensors; dense prompt requires contiguous output");
     assert(!k.has_value() && !v.has_value() && !rotary_cos.has_value() &&
            !rotary_sin.has_value() && !cache_batch_idx.has_value() &&
            !cache_leftpad.has_value() && !alibi_slopes.has_value() &&
@@ -237,10 +240,15 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
            const std::optional<Tensor> cache_seqlens,
            const std::optional<int64_t> scalar_cache_seqlens,
            const std::optional<Tensor> block_table,
-           const std::optional<double> softmax_scale, Tensor out) const {
+           const std::optional<double> softmax_scale, Tensor out,
+           bool causal) const {
     auto stream = static_cast<aclrtStream>(stream_);
     assert(block_table.has_value() == paged_ &&
            "Ascend `FlashAttnWithKvcache` cache mode changed between calls");
+    if (!paged_ && q.size(1) > 1 && !causal) {
+      RunPromptDense(q, k_cache, v_cache, softmax_scale, out, stream);
+      return;
+    }
 #ifdef INFINILM_ENABLE_CUSTOM_PAGED_ATTENTION
     const Tensor custom_q =
         paged_ && q.ndim() == 4 && q.size(1) == 1 ? SqueezeSequenceView(q) : q;
@@ -304,23 +312,51 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
 
     aclOpExecutor* executor = nullptr;
     uint64_t workspace_size = 0;
-    auto ret = aclnnIncreFlashAttentionV4GetWorkspaceSize(
-        t_query, key_list, value_list, nullptr, nullptr, actual_seq_lengths,
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        t_block_table, nullptr, num_heads, scale, layout, num_kv_heads,
-        block_size, 0, t_out, &workspace_size, &executor);
-    assert(ret == ACL_SUCCESS &&
-           "Ascend `FlashAttnWithKvcache` workspace query failed");
+    ascend::CheckAcl(
+        aclnnIncreFlashAttentionV4GetWorkspaceSize(
+            t_query, key_list, value_list, nullptr, nullptr,
+            actual_seq_lengths, nullptr, nullptr, nullptr, nullptr, nullptr,
+            nullptr, nullptr, t_block_table, nullptr, num_heads, scale, layout,
+            num_kv_heads, block_size, 0, t_out, &workspace_size, &executor),
+        "Ascend `FlashAttnWithKvcache` workspace query");
 
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size);
-    ret =
-        aclnnIncreFlashAttentionV4(arena.buf, workspace_size, executor, stream);
-    assert(ret == ACL_SUCCESS &&
-           "Ascend `FlashAttnWithKvcache` execution failed");
+    ascend::CheckAcl(
+        aclnnIncreFlashAttentionV4(arena.buf, workspace_size, executor, stream),
+        "Ascend `FlashAttnWithKvcache` execution");
 
     aclDestroyTensorList(key_list);
     aclDestroyTensorList(value_list);
     if (actual_seq_lengths) aclDestroyIntArray(actual_seq_lengths);
+  }
+
+  void RunPromptDense(const Tensor q, const Tensor k_cache,
+                      const Tensor v_cache,
+                      const std::optional<double> softmax_scale, Tensor out,
+                      aclrtStream stream) const {
+    auto t_query = query_cache_.get(const_cast<void*>(q.data()));
+    auto t_key = ascend::BuildAclTensor(k_cache);
+    auto t_value = ascend::BuildAclTensor(v_cache);
+    auto t_out = out_cache_.get(out.data());
+    auto num_heads = static_cast<int64_t>(q.size(2));
+    auto num_kv_heads = static_cast<int64_t>(k_cache.size(2));
+    auto scale = softmax_scale.value_or(
+        1.0 / std::sqrt(static_cast<double>(head_size_)));
+    char layout[] = "BSND";
+    aclOpExecutor* executor = nullptr;
+    uint64_t workspace_size = 0;
+    ascend::CheckAcl(
+        aclnnPromptFlashAttentionV3GetWorkspaceSize(
+            t_query, t_key, t_value, nullptr, nullptr, nullptr, nullptr,
+            nullptr, nullptr, nullptr, nullptr, nullptr, num_heads, scale,
+            std::numeric_limits<int32_t>::max(),
+            std::numeric_limits<int32_t>::max(), layout, num_kv_heads, 0, 0,
+            t_out, &workspace_size, &executor),
+        "Ascend `FlashAttnWithKvcache` dense prompt workspace query");
+    auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size);
+    ascend::CheckAcl(aclnnPromptFlashAttentionV3(arena.buf, workspace_size,
+                                                 executor, stream),
+                     "Ascend `FlashAttnWithKvcache` dense prompt execution");
   }
 
 #ifdef INFINILM_ENABLE_CUSTOM_PAGED_ATTENTION
@@ -474,14 +510,13 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                 *scalar_cache_seqlens);
     } else if (cache_seqlens.has_value()) {
       auto bytes = seq_i32_host_.size() * sizeof(seq_i32_host_[0]);
-      auto ret =
+      ascend::CheckAcl(
           aclrtMemcpyAsync(seq_i32_host_.data(), bytes, cache_seqlens->data(),
-                           bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream);
-      assert(ret == ACL_SUCCESS &&
-             "Ascend `FlashAttnWithKvcache` failed to copy sequence lengths");
-      ret = aclrtSynchronizeStream(stream);
-      assert(ret == ACL_SUCCESS &&
-             "Ascend `FlashAttnWithKvcache` failed to synchronize lengths");
+                           bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream),
+          "Ascend `FlashAttnWithKvcache` copy sequence lengths");
+      ascend::CheckAcl(
+          aclrtSynchronizeStream(stream),
+          "Ascend `FlashAttnWithKvcache` synchronize sequence lengths");
       std::transform(
           seq_i32_host_.begin(), seq_i32_host_.end(), seq_i64_host_.begin(),
           [](int32_t length) { return static_cast<int64_t>(length); });
