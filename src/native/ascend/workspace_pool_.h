@@ -6,6 +6,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -73,13 +74,7 @@ class WorkspacePool {
 
     if (needed > arena->capacity) {
       const auto new_capacity = NextCapacity(arena->capacity, needed);
-      void* new_buf = nullptr;
-
-      if (new_capacity > 0) {
-        auto ret =
-            aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_NORMAL_ONLY);
-        assert(ret == ACL_SUCCESS && "`WorkspacePool`: `aclrtMalloc` failed");
-      }
+      void* new_buf = Allocate(new_capacity);
 
       // CANN RI graphs capture the raw workspace address. A graph may outlive
       // a later arena growth, so freeing the old allocation here would leave
@@ -142,6 +137,25 @@ class WorkspacePool {
   }
 
  private:
+  // Prefer large pages for workspace traffic. Retry the original policy
+  // if the runtime rejects the preferred allocation. Never publish a failed
+  // allocation, even when assertions are disabled.
+  static void* Allocate(uint64_t bytes) {
+    void* buf = nullptr;
+    const auto preferred = aclrtMalloc(&buf, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (preferred == ACL_SUCCESS && buf != nullptr) return buf;
+
+    buf = nullptr;
+    const auto fallback = aclrtMalloc(&buf, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
+    if (fallback == ACL_SUCCESS && buf != nullptr) return buf;
+
+    std::fprintf(stderr,
+                 "[InfiniOps] Ascend workspace allocation failed for %" PRIu64
+                 " bytes (huge first: %d, normal only: %d)\n",
+                 bytes, preferred, fallback);
+    std::abort();
+  }
+
   static uint64_t NextCapacity(uint64_t current, uint64_t needed) {
     if (current == 0) {
       return needed;
