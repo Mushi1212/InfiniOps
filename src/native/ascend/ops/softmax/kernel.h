@@ -7,6 +7,7 @@
 #include "base/softmax.h"
 #include "data_type.h"
 #include "native/ascend/common.h"
+#include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
@@ -60,16 +61,21 @@ class Operator<Softmax, Device::Type::kAscend> : public Softmax {
     auto t_out = out_cache_.get(out.data());
 
     if (!executor_) {
-      aclnnSoftmaxGetWorkspaceSize(t_in, dim_, t_out, &ws_size_, &executor_);
+      ascend::CheckAcl(
+          aclnnSoftmaxGetWorkspaceSize(t_in, dim_, t_out, &ws_size_, &executor_),
+          "Softmax workspace query");
       aclSetAclOpExecutorRepeatable(executor_);
     } else {
-      aclSetInputTensorAddr(executor_, 0, t_in,
-                            const_cast<void*>(input.data()));
-      aclSetOutputTensorAddr(executor_, 0, t_out, out.data());
+      ascend::CheckAcl(aclSetInputTensorAddr(executor_, 0, t_in,
+                                             const_cast<void*>(input.data())),
+                       "Softmax update input tensor");
+      ascend::CheckAcl(aclSetOutputTensorAddr(executor_, 0, t_out, out.data()),
+                       "Softmax update output tensor");
     }
 
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, ws_size_);
-    aclnnSoftmax(arena.buf, ws_size_, executor_, stream);
+    ascend::CheckAcl(aclnnSoftmax(arena.buf, ws_size_, executor_, stream),
+                     "Softmax execution");
   }
 
  private:
