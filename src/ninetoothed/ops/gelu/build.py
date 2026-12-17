@@ -5,7 +5,10 @@ from pathlib import Path
 
 import ninetoothed
 import ninetoothed.language as ntl
+import triton
+import triton.language as tl
 from ninetoothed import Tensor
+from ninetoothed.backends.materializers.triton import build_gpu_aot_module
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
 if _NINETOOTHED_DIR not in sys.path:
@@ -30,6 +33,45 @@ _CONFIGS = tuple(
     )
     for name, mode in itertools.product(_DTYPES, _MODES)
 )
+
+
+@triton.jit
+def _gelu(X, Y, size, TANH: tl.constexpr):
+    i = tl.program_id(0) * 2048 + tl.arange(0, 2048)
+    x = tl.load(X + i, i < size, 0.).to(tl.float32)
+    if TANH:
+        y = x * tl.sigmoid(1.5957691216057308 * (x + 0.044715 * x * x * x))
+    else:
+        y = x * 0.5 * (1. + tl.erf(x * 0.7071067811865475))
+    tl.store(Y + i, y, i < size)
+
+
+def _build_iluvatar(output_dir):
+    signature = dict(X="*bf16", Y="*bf16", size="i32", TANH="constexpr")
+    params = "const void* x, void* y, int size, bool tanh_mode"
+    decl = f"int launch_iluvatar_gelu(void* stream, {params})"
+    launch = decl + """ {{
+  int index = -1;
+{dispatch_cases}
+  void* args[] = {{&x, &y, &size}};
+  return LaunchVariant(index, stream, (size + 2047) / 2048, 1, 1, args, sizeof(args) / sizeof(args[0]));
+}}"""
+    build_gpu_aot_module(
+        output_dir=output_dir,
+        op_name="gelu",
+        header_code="#pragma once\n" + decl + ";\n",
+        stub_cpp_code="",
+        kernel_fn=_gelu,
+        launch_fn_code=launch,
+        variants=[
+            dict(signature=signature, constants={"TANH": True},
+                 dispatch_cond="tanh_mode", dispatch_var="index",
+                 num_warps=4, num_stages=2),
+            dict(signature=signature, constants={"TANH": False},
+                 dispatch_cond="!tanh_mode", dispatch_var="index",
+                 num_warps=4, num_stages=2),
+        ],
+    )
 
 
 def premake(dtype=None, mode=0, block_size=2048):
@@ -71,8 +113,8 @@ def premake(dtype=None, mode=0, block_size=2048):
 
 def build(output_dir):
     if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
-        from iluvatar_vision import build_vision
-        return build_vision(output_dir, "gelu")
+        _build_iluvatar(output_dir)
+        return
 
     variant_dir = output_dir / "gelu"
     variant_dir.mkdir(parents=True, exist_ok=True)
