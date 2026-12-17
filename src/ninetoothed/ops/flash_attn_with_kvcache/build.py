@@ -1,3 +1,5 @@
+import os
+
 try:
     import torch  # noqa: F401
     import torch_npu  # noqa: F401
@@ -455,6 +457,7 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
     int32_t stride_ob, int32_t stride_oh,
     float scale, int32_t has_block_table,
     int32_t stride_bt_b, int32_t page_size) {{
+  int vision_idx = -1;
   int single_idx = -1;
   int s1_idx = -1;
   int gqa_s1_idx = -1;
@@ -467,6 +470,10 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
   void* k_arg = const_cast<void*>(k_cache);
   void* v_arg = const_cast<void*>(v_cache);
   void* o_arg = out;
+  if (vision_idx >= 0) {{
+    void* args[] = {{&q_arg, &k_arg, &v_arg, &o_arg, &scale}};
+    return LaunchVariant(vision_idx, stream, 9, B * H, 1, args, 5);
+  }}
   void* seq_arg = const_cast<void*>(seqlens);
   void* bt_arg = const_cast<void*>(block_table ? block_table : seqlens);
 
@@ -840,6 +847,35 @@ def _build_vision_fa(output_dir):
     )
 
 
+@triton.jit
+def _vision(Q, K, V, O, scale, M: tl.constexpr, N: tl.constexpr):
+    bh = tl.program_id(1)
+    base = (bh // 16) * 3545856 + (bh % 16) * 72
+    i = tl.program_id(0) * M + tl.arange(0, M)
+    d = tl.arange(0, 128)
+    mask = (i[:, None] < 1026) & (d[None, :] < 72)
+    q = tl.load(Q + base + i[:, None] * 3456 + d[None, :], mask, 0.)
+    m = tl.full((M,), -float("inf"), tl.float32)
+    den = tl.zeros((M,), tl.float32)
+    acc = tl.zeros((M, 128), tl.float32)
+    for t in range(tl.cdiv(1026, N)):
+        j = t * N + tl.arange(0, N)
+        kv = base + j[:, None] * 3456 + d[None, :]
+        valid = (j[:, None] < 1026) & (d[None, :] < 72)
+        k = tl.load(K + kv, valid, 0.)
+        v = tl.load(V + kv, valid, 0.)
+        x = tl.dot(q, tl.trans(k)) * scale
+        x = tl.where(j[None, :] < 1026, x, -float("inf"))
+        mx = tl.maximum(m, tl.max(x, 1))
+        a = tl.exp(m - mx)
+        p = tl.exp(x - mx[:, None])
+        den = den * a + tl.sum(p, 1)
+        acc = acc * a[:, None] + tl.dot(p.to(tl.bfloat16), v)
+        m = mx
+    off = (bh // 16) * 1181952 + (bh % 16) * 72 + i[:, None] * 1152 + d[None, :]
+    tl.store(O + off, acc / den[:, None], mask)
+
+
 def build(output_dir):
     if _is_ascend_triton_backend():
         _build_vision_fa(output_dir)
@@ -953,6 +989,16 @@ def build(output_dir):
     s2_div16 = ("MidO_ptr", "MidM_ptr", "MidL_ptr", "Out_ptr", "stride_ob", "stride_oh")
 
     gpu_variants = []
+    iluvatar = os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64"
+    if iluvatar:
+        gpu_variants.append(dict(
+            kernel_fn=_vision, dispatch_var="vision_idx",
+            dispatch_cond="D == 72 && dtype_code == 1 && !has_block_table",
+            signature=dict(Q="*bf16", K="*bf16", V="*bf16", O="*bf16",
+                           scale="fp32", M="constexpr", N="constexpr"),
+            constants=dict(M=128, N=32), num_warps=4, num_stages=1,
+            divisible_by_16=("Q", "K", "V", "O"),
+        ))
     for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
         for head_dim in (64, 128):
             cond = f"dtype_code == {dtype_code} && D == {head_dim}"
@@ -1058,7 +1104,7 @@ def build(output_dir):
     build_gpu_aot_module(
         output_dir=output_dir,
         op_name="flash_attn_with_kvcache",
-        header_code=_HEADER_CODE,
+        header_code=("#define INFINI_ILUVATAR_VISION_FA 1\n" if iluvatar else "") + _HEADER_CODE,
         stub_cpp_code=_STUB_CPP_CODE,
         variants=gpu_variants,
         launch_fn_code=_GPU_LAUNCH_FN_CODE,

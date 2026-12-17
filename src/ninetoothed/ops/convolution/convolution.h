@@ -2,6 +2,7 @@
 #define INFINI_OPS_NINETOOTHED_CONVOLUTION_H_
 
 #include <cassert>
+#include <stdexcept>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -28,6 +29,14 @@ class NineToothedConvolutionImpl : public Convolution {
                        const bool transposed,
                        const std::vector<int64_t> output_padding,
                        const int64_t groups, Tensor out) {
+#ifdef WITH_ILUVATAR
+    if (input.dtype() != DataType::kBFloat16 || input.ndim() != 4 || input.size(1) != 3 ||
+        input.size(2) != 14 || input.size(3) != 14364 ||
+        weight.shape() != Tensor::Shape{1152, 3, 14, 14} ||
+        !weight.IsContiguous() || !input.IsContiguous() || !out.IsContiguous() ||
+        (bias && (!bias->IsContiguous() || bias->numel() != 1152)) ||
+        out.numel() > INT32_MAX) return false;
+#endif
     if (transposed || groups != 1) return false;
     if (input.ndim() != 4 || weight.ndim() != 4 || out.ndim() != 4) return false;
     if (stride.size() != 2 || padding.size() != 2 || dilation.size() != 2 ||
@@ -74,6 +83,12 @@ class NineToothedConvolutionImpl : public Convolution {
                   const std::vector<int64_t> dilation, const bool transposed,
                   const std::vector<int64_t> output_padding,
                   const int64_t groups, Tensor out) const override {
+#ifdef WITH_ILUVATAR
+    const int rc = launch_iluvatar_convolution(
+        stream_, input.data(), weight.data(), bias ? bias->data() : nullptr,
+        out.data(), input.size(0));
+    if (rc != 0) throw std::runtime_error("Iluvatar Convolution launch failed");
+#else
     assert(supports(input, weight, bias, stride, padding, dilation, transposed,
                     output_padding, groups, out) &&
            "NineToothed `Convolution` received unsupported arguments");
@@ -137,10 +152,25 @@ class NineToothedConvolutionImpl : public Convolution {
         static_cast<NineToothedStream>(stream_), input_tensor, weight_tensor,
         bias_tensor, has_bias_tensor, out_tensor, dtype_index);
     assert(result == 0 && "NineToothed `Convolution` launch failed");
+#endif
   }
 };
 
 }  // namespace detail
+
+#ifdef WITH_ILUVATAR
+// Let the dispatcher check the supported shape before selecting a provider.
+template <>
+struct detail::AutomaticDefault<Convolution> : std::true_type {};
+
+template <>
+class Operator<Convolution, Device::Type::kIluvatar, 9>
+    : public detail::NineToothedConvolutionImpl {
+ public:
+  using detail::NineToothedConvolutionImpl::NineToothedConvolutionImpl;
+  using detail::NineToothedConvolutionImpl::operator();
+};
+#endif
 
 #ifdef WITH_NVIDIA
 template <>

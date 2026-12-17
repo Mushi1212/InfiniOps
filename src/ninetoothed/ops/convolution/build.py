@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -75,6 +76,10 @@ def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
 
 
 def build(output_dir):
+    if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
+        from iluvatar_vision import build_vision
+        return build_vision(output_dir, "convolution")
+
     variant_dir = output_dir / "convolution"
     variant_dir.mkdir(parents=True, exist_ok=True)
     ninetoothed.build(

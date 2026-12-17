@@ -2,6 +2,7 @@
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
 
 #include <cassert>
+#include <stdexcept>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -62,6 +63,27 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                  q.shape() == v_cache.shape() && out.IsContiguous();
         }
       }
+#ifdef INFINI_ILUVATAR_VISION_FA
+      if constexpr (device_type == Device::Type::kIluvatar) {
+        if (q.size(1) > 1) {
+          const auto packed = [](const Tensor& x) {
+            return x.size(1) == 1026 && x.size(2) == 16 && x.size(3) == 72 &&
+                   x.stride(0) == 3545856 && x.stride(1) == 3456 &&
+                   x.stride(2) == 72 && x.stride(3) == 1 &&
+                   reinterpret_cast<uintptr_t>(x.data()) % 16 == 0;
+          };
+          return !causal && !block_table && !cache_seqlens && !k && !v &&
+                 !rotary_cos && !rotary_sin && !cache_batch_idx &&
+                 !cache_leftpad && !alibi_slopes && !softmax_lse &&
+                 !return_softmax_lse && softcap == 0.0 && num_splits == 0 &&
+                 window_size.size() == 2 && window_size[0] == -1 &&
+                 window_size[1] == -1 && q.dtype() == DataType::kBFloat16 &&
+                 q.shape() == k_cache.shape() && q.shape() == v_cache.shape() &&
+                 packed(q) && packed(k_cache) && packed(v_cache) &&
+                 out.IsContiguous() && reinterpret_cast<uintptr_t>(out.data()) % 16 == 0;
+        }
+      }
+#endif
       if (!cache_seqlens.has_value() ||
           cache_seqlens->dtype() != DataType::kInt32 ||
           cache_seqlens->ndim() != 1 || !cache_seqlens->IsContiguous()) {
@@ -247,7 +269,7 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
 
     const int rc = launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
         stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
-        cache_seqlens->data(), bt_ptr, workspace_, workspace_size_in_bytes_,
+        cache_seqlens ? cache_seqlens->data() : nullptr, bt_ptr, workspace_, workspace_size_in_bytes_,
         B, H, H_KV, D, dtype_code,
         static_cast<int32_t>(q.strides()[0]),
         static_cast<int32_t>(q.strides()[2]),
@@ -260,7 +282,7 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         static_cast<int32_t>(out.strides()[0]),
         static_cast<int32_t>(out.strides()[2]), scale, has_bt,
         stride_bt_b, page_size);
-    assert(rc == 0);
+    if (rc != 0) throw std::runtime_error("NineToothed FlashAttention launch failed");
     (void)rc;
   }
 
@@ -271,7 +293,7 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
 
   static std::size_t ComputeSplitKvWorkspaceBytes(const Tensor& q) {
     if constexpr (device_type == Device::Type::kAscend) return 0;
-    if (q.ndim() != 4) return 0;
+    if (q.ndim() != 4 || q.size(1) != 1) return 0;
     const std::size_t bh = q.size(0) * q.size(2);
     const std::size_t d = q.size(3);
     if (bh == 0 || d == 0) return 0;
