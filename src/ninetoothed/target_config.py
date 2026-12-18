@@ -108,3 +108,8 @@ def chunk_delta_schedule() -> tuple[int, int]:
 def causal_conv_schedule() -> tuple[int, int]:
     """Process eight contiguous half-precision channels per thread."""
     return 512, warps_for_threads(64)
+
+
+def recurrent_delta_schedule() -> tuple[int, int]:
+    """Use a single native warp to avoid cross-warp norm reductions."""
+    return 16, 1

@@ -44,6 +44,16 @@ __global__ void kernel(const Data* q, const Data* k, const Data* v,
 template <typename Backend>
 class CudaRecurrentGatedDeltaRule : public RecurrentGatedDeltaRule {
  public:
+  template <typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    using Accelerated = Operator<RecurrentGatedDeltaRule, Backend::kDeviceType, 9>;
+    if constexpr (std::is_base_of_v<RecurrentGatedDeltaRule, Accelerated>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation)
+        return !Accelerated::supports(args...);
+    }
+    return true;
+  }
+
   CudaRecurrentGatedDeltaRule(const Tensor q, const Tensor k, const Tensor v,
                               const Tensor g, const Tensor beta,
                               Tensor initial_state,
