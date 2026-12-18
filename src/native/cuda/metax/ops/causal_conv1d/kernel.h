@@ -100,6 +100,16 @@ __global__ void kernel(const T* qkv, const T* weight, T* state, const T* bias,
 template <>
 class Operator<CausalConv1d, Device::Type::kMetax> : public CausalConv1d {
  public:
+  template <Device::Type Dev = Device::Type::kMetax, typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    using Accelerated = Operator<CausalConv1d, Dev, 9>;
+    if constexpr (std::is_base_of_v<CausalConv1d, Accelerated>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation)
+        return !Accelerated::supports(args...);
+    }
+    return true;
+  }
+
   using CausalConv1d::CausalConv1d;
   using CausalConv1d::operator();
 

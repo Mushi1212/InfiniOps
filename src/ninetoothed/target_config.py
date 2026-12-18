@@ -103,3 +103,8 @@ def conv2d_schedule(
 def chunk_delta_schedule() -> tuple[int, int]:
     """Threads per WY block mapped to warps, and value columns per block."""
     return warps_for_threads(256), 32
+
+
+def causal_conv_schedule() -> tuple[int, int]:
+    """Process eight contiguous half-precision channels per thread."""
+    return 512, warps_for_threads(64)

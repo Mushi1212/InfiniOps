@@ -98,6 +98,16 @@ __global__ void kernel(const T* qkv, const T* weight, T* state, const T* bias,
 template <>
 class Operator<CausalConv1d, Device::Type::kNvidia> : public CausalConv1d {
  public:
+  template <Device::Type Dev = Device::Type::kNvidia, typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    using Accelerated = Operator<CausalConv1d, Dev, 9>;
+    if constexpr (std::is_base_of_v<CausalConv1d, Accelerated>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation)
+        return !Accelerated::supports(args...);
+    }
+    return true;
+  }
+
   Operator(const Tensor qkv, const Tensor weight, Tensor conv_state,
            const std::optional<Tensor> bias,
            const std::optional<Tensor> cu_seqlens,
