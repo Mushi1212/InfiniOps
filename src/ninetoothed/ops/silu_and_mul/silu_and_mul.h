@@ -97,6 +97,16 @@ class Operator<SiluAndMul, Device::Type::kMetax, 9>
 };
 #endif
 
+#ifdef WITH_ILUVATAR
+template <>
+class Operator<SiluAndMul, Device::Type::kIluvatar, 9>
+    : public detail::NineToothedSiluAndMulImpl {
+ public:
+  using detail::NineToothedSiluAndMulImpl::NineToothedSiluAndMulImpl;
+  using detail::NineToothedSiluAndMulImpl::operator();
+};
+#endif
+
 }  // namespace infini::ops
 
 #endif
