@@ -98,3 +98,8 @@ def conv2d_schedule(
     if backend == "cuda" and warp_size == 32:
         return (128, 128, 32, 4, 3)
     return (64, 64, 32, 4, 2)
+
+
+def chunk_delta_schedule() -> tuple[int, int]:
+    """Threads per WY block mapped to warps, and value columns per block."""
+    return warps_for_threads(256), 32

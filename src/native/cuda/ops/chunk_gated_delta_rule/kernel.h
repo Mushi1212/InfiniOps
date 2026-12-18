@@ -49,6 +49,16 @@ __global__ void kernel(float* workspace, const Data* q, const Data* k,
 template <typename Backend>
 class CudaChunkGatedDeltaRule : public ChunkGatedDeltaRule {
  public:
+  template <typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    using Accelerated = Operator<ChunkGatedDeltaRule, Backend::kDeviceType, 9>;
+    if constexpr (std::is_base_of_v<ChunkGatedDeltaRule, Accelerated>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation)
+        return !Accelerated::supports(args...);
+    }
+    return true;
+  }
+
   CudaChunkGatedDeltaRule(const Tensor q, const Tensor k, const Tensor v,
                           const Tensor g, const Tensor beta,
                           Tensor initial_state,
