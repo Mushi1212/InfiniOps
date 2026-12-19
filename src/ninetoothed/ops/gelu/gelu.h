@@ -2,8 +2,8 @@
 #define INFINI_OPS_NINETOOTHED_GELU_H_
 
 #include <cassert>
-#include <stdexcept>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 
 #include "base/gelu.h"
@@ -22,9 +22,6 @@ class NineToothedGeluImpl : public Gelu {
 
   static bool supports(const Tensor input, const std::string approximate,
                        Tensor out) {
-#ifdef WITH_ILUVATAR
-    if (input.dtype() != DataType::kBFloat16 || input.numel() > INT32_MAX - 2048) return false;
-#endif
     if (approximate != "none" && approximate != "tanh") return false;
     if (input.shape() != out.shape() || input.dtype() != out.dtype()) {
       return false;
@@ -35,11 +32,6 @@ class NineToothedGeluImpl : public Gelu {
 
   void operator()(const Tensor input, const std::string approximate,
                   Tensor out) const override {
-#ifdef WITH_ILUVATAR
-    const int rc = launch_iluvatar_gelu(
-        stream_, input.data(), out.data(), out.numel(), approximate == "tanh");
-    if (rc != 0) throw std::runtime_error("Iluvatar Gelu launch failed");
-#else
     assert(supports(input, approximate, out) &&
            "NineToothed `Gelu` received unsupported arguments");
     if (out.numel() == 0) return;
@@ -58,7 +50,6 @@ class NineToothedGeluImpl : public Gelu {
         static_cast<NineToothedStream>(stream_), in_t, out_t, dtype_index,
         mode);
     assert(result == 0 && "NineToothed `Gelu` launch failed");
-#endif
   }
 };
 
