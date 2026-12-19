@@ -202,3 +202,85 @@ def test_chunk_gated_delta_rule_state_pool(dtype, gate_dtype, rtol, atol, device
     # Untouched slots 1 and 3 keep their original values.
     torch.testing.assert_close(state_pool[1], before[1])
     torch.testing.assert_close(state_pool[3], before[3])
+
+
+def test_chunk_gated_delta_rule_packed_panels(device):
+    """A short packed row must not share WY factors with either neighbor."""
+    offsets = (0, 33, 34, 99)
+    dtype = torch.bfloat16
+    q, k, v, g, beta, initial = _make_inputs(
+        1, offsets[-1], 1, 2, 64, 64, dtype, torch.float32, device
+    )
+    # Match callers that pass three views of a single projection.
+    q, k, v = torch.cat((q, k, v), dim=2).split((1, 1, 2), dim=2)
+    slots = torch.tensor([2, 0, 1], dtype=torch.int32, device=device)
+    state = torch.cat((initial, -initial, initial * 0.5), dim=0)
+    before = state.clone()
+    padded = torch.zeros((*v.shape[:-1], v.size(-1) + 1), device=device, dtype=dtype)
+    out = padded[..., :-1]
+    infini.ops.chunk_gated_delta_rule(
+        q,
+        k,
+        v,
+        g,
+        beta,
+        state,
+        cu_seqlens=torch.tensor(offsets, dtype=torch.int64, device=device),
+        initial_state_indices=slots,
+        final_state_indices=slots,
+        out=out,
+        use_qk_l2norm=True,
+        chunk_size=64,
+        stream=get_stream(device),
+    )
+    assert torch.count_nonzero(padded[..., -1]).item() == 0
+    for slot, start, end in zip(slots.tolist(), offsets[:-1], offsets[1:]):
+        inputs = [x[:, start:end].cpu() for x in (q, k, v, g, beta)]
+        ref_out, ref_state = _reference(*inputs, before[slot : slot + 1].cpu(), True)
+        torch.testing.assert_close(
+            out[:, start:end].cpu(), ref_out.to(dtype), rtol=0.04, atol=0.04
+        )
+        torch.testing.assert_close(
+            state[slot].cpu(), ref_state[0].to(dtype), rtol=0.04, atol=0.04
+        )
+
+
+@pytest.mark.parametrize("normalize", (False, True))
+def test_chunk_gated_delta_rule_collinear_keys(device, normalize):
+    """Repeated keys expose rounding errors carried across panel boundaries."""
+    dtype = torch.bfloat16
+    shape = (1, 128, 1, 128)
+    q = torch.zeros(shape, dtype=dtype, device=device)
+    q[..., 0] = 1
+    if normalize:
+        # With slow decay, small errors in the projection survive many updates.
+        gen = torch.Generator().manual_seed(923)
+        v = torch.randn(shape, generator=gen).to(dtype).to(device).contiguous()
+    else:
+        v = torch.ones_like(q)
+        v[:, ::2] = -1
+    g = torch.full(
+        shape[:-1], -1e-4 if normalize else 0.0, device=device, dtype=torch.float32
+    )
+    beta = torch.ones_like(g)
+    state = torch.zeros((1, 1, shape[-1], shape[-1]), dtype=dtype, device=device)
+    final = torch.empty_like(state)
+    out = torch.empty_like(v)
+    infini.ops.chunk_gated_delta_rule(
+        q,
+        q,
+        v,
+        g,
+        beta,
+        state,
+        out=out,
+        final_state=final,
+        use_qk_l2norm=normalize,
+        chunk_size=64,
+        stream=get_stream(device),
+    )
+    ref_out, ref_state = _reference(
+        q.cpu(), q.cpu(), v.cpu(), g.cpu(), beta.cpu(), state.cpu(), normalize
+    )
+    torch.testing.assert_close(final.cpu().double(), ref_state, rtol=0, atol=1e-4)
+    torch.testing.assert_close(out.cpu().double(), ref_out, rtol=0.005, atol=1e-4)

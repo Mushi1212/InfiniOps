@@ -44,9 +44,7 @@ def warps_for_threads(
     return _nearest_pow2(raw, min_val=min_warps, max_val=max_warps)
 
 
-def rms_norm_num_warps(
-    block_size: int, *, warp_size: int | None = None
-) -> int:
+def rms_norm_num_warps(block_size: int, *, warp_size: int | None = None) -> int:
     """Return ``num_warps`` for row-wise RMSNorm / FusedAddRmsNorm.
 
     Targets ~8 elements/thread (~512 threads for BS=4096) to prevent register
@@ -60,9 +58,7 @@ def rms_norm_num_warps(
     )
 
 
-def softmax_num_warps(
-    block_size: int, *, warp_size: int | None = None
-) -> int:
+def softmax_num_warps(block_size: int, *, warp_size: int | None = None) -> int:
     """Return ``num_warps`` for single-pass vectorized Softmax.
 
     On wave64 GPUs (MetaX/Hygon), 1 warp (64 threads) for BS<=2048 avoids
@@ -100,9 +96,11 @@ def conv2d_schedule(
     return (64, 64, 32, 4, 2)
 
 
-def chunk_delta_schedule() -> tuple[int, int]:
-    """Threads per WY block mapped to warps, and value columns per block."""
-    return warps_for_threads(256), 32
+def chunk_delta_schedule() -> tuple[int, int, int]:
+    """Return factor warps, recurrence warps and columns per state tile."""
+    # Spread the persistent state over more lanes than the panel solve.
+    # Limit the recurrence to eight warps on both wave32 and wave64.
+    return warps_for_threads(256), warps_for_threads(512, max_warps=8), 32
 
 
 def causal_conv_schedule() -> tuple[int, int]:
