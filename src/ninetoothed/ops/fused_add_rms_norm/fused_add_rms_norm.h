@@ -1,14 +1,15 @@
 #ifndef INFINI_OPS_NINETOOTHED_FUSED_ADD_RMS_NORM_H_
 #define INFINI_OPS_NINETOOTHED_FUSED_ADD_RMS_NORM_H_
 
-#include <cassert>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 
 #include "base/fused_add_rms_norm.h"
 #include "data_type.h"
 #include "fused_add_rms_norm/infini_ops_ninetoothed_fused_add_rms_norm.h"
+#include "ninetoothed/tensor.h"
 
 namespace infini::ops {
 
@@ -72,26 +73,27 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
     if (num_tokens_ == 0 || dim_ == 0) {
       return;
     }
-    int dtype_code = -1;
-    if (input.dtype() == DataType::kFloat16) {
-      dtype_code = 0;
-    } else if (input.dtype() == DataType::kBFloat16) {
-      dtype_code = 1;
-    } else if (input.dtype() == DataType::kFloat32) {
-      dtype_code = 2;
-    }
-    assert(dtype_code >= 0 &&
-           "NineToothed `FusedAddRmsNorm` supports only float16, bfloat16, and "
-           "float32");
-    const int64_t in_stride = input_strides_[input_strides_.size() - 2];
-    const int64_t res_stride = residual_strides_[residual_strides_.size() - 2];
-    const void* weight_ptr = weight.has_value() ? weight->data() : nullptr;
-    const int32_t has_weight = weight.has_value() ? 1 : 0;
+    // One reduction tile per row, with a broadcast view for optional weights.
+    std::uint64_t shape[] = {num_tokens_, dim_};
+    std::int64_t xs[] = {input_strides_[input_strides_.size() - 2], 1};
+    std::int64_t rs[] = {residual_strides_[residual_strides_.size() - 2], 1};
+    std::int64_t ws[] = {0, 1};
+    std::int32_t present = weight.has_value();
+    double eps = epsilon;
+    std::int64_t width = dim_;
+    const int bucket = dim_ <= 1024 ? 0 : (dim_ <= 4096 ? 1 : 2);
     const int rc = launch_infini_ops_ninetoothed_fused_add_rms_norm(
-        stream_, input.data(), residual.data(), weight_ptr,
-        static_cast<int64_t>(num_tokens_), in_stride, res_stride,
-        static_cast<int64_t>(dim_), epsilon, has_weight, dtype_code);
-    assert(rc == 0 && "NineToothed `FusedAddRmsNorm` launch failed");
+        stream_, ninetoothed::Tensor(input.data(), shape, xs),
+        ninetoothed::Tensor(residual.data(), shape, rs),
+        ninetoothed::Tensor(
+            weight ? const_cast<void*>(weight->data()) : input.data(), shape,
+            weight ? ws : xs),
+        NineToothedTensor{&present, nullptr, nullptr},
+        NineToothedTensor{&eps, nullptr, nullptr},
+        NineToothedTensor{&width, nullptr, nullptr},
+        ninetoothed::DataTypeIndex(input.dtype()), bucket);
+    if (rc != 0)
+      throw std::runtime_error("NineToothed fused_add_rms_norm launch failed");
   }
 };
 
