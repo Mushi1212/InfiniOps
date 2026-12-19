@@ -1,13 +1,14 @@
 #ifndef INFINI_OPS_NINETOOTHED_ADD_H_
 #define INFINI_OPS_NINETOOTHED_ADD_H_
 
-#include <cassert>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 #include "add/infini_ops_ninetoothed_add.h"
 #include "base/add.h"
 #include "data_type.h"
+#include "ninetoothed/tensor.h"
 
 namespace infini::ops {
 
@@ -36,7 +37,9 @@ class NineToothedAddImpl : public Add {
 
   static bool supports(const Tensor input, const Tensor other, double,
                        Tensor out) {
-    if (!input.IsContiguous() || !out.IsContiguous()) {
+    if (!out.IsContiguous() ||
+        (!input.IsContiguous() &&
+         (input.ndim() != 3 || other.shape() != out.shape()))) {
       return false;
     }
     if (input.dtype() != other.dtype() || input.dtype() != out.dtype()) {
@@ -49,7 +52,7 @@ class NineToothedAddImpl : public Add {
       return false;
     }
     const auto n = out.numel();
-    if (n == 0) {
+    if (n == 0 || n > std::numeric_limits<int32_t>::max()) {
       return false;
     }
     if ((reinterpret_cast<std::uintptr_t>(input.data()) % 16) != 0 ||
@@ -65,8 +68,8 @@ class NineToothedAddImpl : public Add {
     if (IsRowBroadcastOther(input, other, out)) {
       const auto num_rows = n / out.size(-1);
       return num_rows > 0 &&
-             num_rows <=
-                 static_cast<Tensor::Size>(std::numeric_limits<uint32_t>::max());
+             num_rows <= static_cast<Tensor::Size>(
+                             std::numeric_limits<uint32_t>::max());
     }
     return false;
   }
@@ -82,26 +85,25 @@ class NineToothedAddImpl : public Add {
     if (output_size_ == 0) {
       return;
     }
-    int dtype_code = -1;
-    if (out_type_ == DataType::kFloat16) {
-      dtype_code = 0;
-    } else if (out_type_ == DataType::kBFloat16) {
-      dtype_code = 1;
-    } else if (out_type_ == DataType::kFloat32) {
-      dtype_code = 2;
-    }
-    assert(dtype_code >= 0 &&
-           "NineToothed `Add` supports only float16, bfloat16, and float32");
-    const bool is_row_bcast = IsRowBroadcastOther(input, other, out);
-    const int64_t C = is_row_bcast ? static_cast<int64_t>(out.size(-1))
-                                   : static_cast<int64_t>(output_size_);
-    const int64_t num_rows =
-        is_row_bcast ? static_cast<int64_t>(output_size_ / out.size(-1)) : 1;
+    // Dense inputs and broadcast rows use flat descriptors. Keep the
+    // original rank and strides for the non-contiguous variant.
+    enum Mode { kDense, kRow, kStrided };
+    const Mode mode = !input.IsContiguous()           ? kStrided
+                      : other.numel() == output_size_ ? kDense
+                                                      : kRow;
+    std::uint64_t size = output_size_, rhs_size = other.numel();
+    std::int64_t stride = 1;
+    double factor = alpha;
+    auto view = [&](const Tensor& tensor, std::uint64_t& length) {
+      if (mode == kStrided) return ninetoothed::Tensor(tensor);
+      return ninetoothed::Tensor(const_cast<void*>(tensor.data()), &length,
+                                 &stride);
+    };
     const int rc = launch_infini_ops_ninetoothed_add(
-        stream_, input.data(), other.data(), out.data(),
-        static_cast<float>(alpha), num_rows, C, is_row_bcast ? 1 : 0,
-        dtype_code);
-    assert(rc == 0 && "NineToothed `Add` launch failed");
+        stream_, view(input, size), view(other, rhs_size),
+        NineToothedTensor{&factor, nullptr, nullptr}, view(out, size),
+        ninetoothed::DataTypeIndex(out.dtype()), mode);
+    if (rc != 0) throw std::runtime_error("NineToothed add launch failed");
   }
 };
 

@@ -29,28 +29,30 @@ class CudaAdd : public Add {
       if (config.implementation_index() == Config::kAutomaticImplementation &&
           detail::ListContains(
               static_cast<std::size_t>(9),
-              typename ActiveImplementations<Add, Backend::kDeviceType>::type{})) {
+              typename ActiveImplementations<Add,
+                                             Backend::kDeviceType>::type{})) {
         const bool dtype_ok = input.dtype() == DataType::kFloat16 ||
                               input.dtype() == DataType::kBFloat16 ||
                               input.dtype() == DataType::kFloat32;
         const auto n = out.numel();
         const bool base_ok =
-            input.IsContiguous() && out.IsContiguous() &&
-            input.dtype() == other.dtype() && input.dtype() == out.dtype() &&
-            dtype_ok && n > 0 &&
+            out.IsContiguous() && input.dtype() == other.dtype() &&
+            input.dtype() == out.dtype() && dtype_ok && n > 0 &&
+            n <= std::numeric_limits<int32_t>::max() &&
             (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
             (reinterpret_cast<std::uintptr_t>(other.data()) % 16) == 0 &&
             (reinterpret_cast<std::uintptr_t>(out.data()) % 16) == 0;
         if (base_ok) {
           const bool flat_ok =
+              (input.IsContiguous() || input.ndim() == 3) &&
               input.shape() == out.shape() && other.shape() == out.shape() &&
               other.IsContiguous() &&
-              ((n + 1023) / 1024) <=
-                  static_cast<Tensor::Size>(
-                      std::numeric_limits<uint32_t>::max());
+              ((n + 1023) / 1024) <= static_cast<Tensor::Size>(
+                                         std::numeric_limits<uint32_t>::max());
           bool bcast_ok = false;
-          if (!flat_ok && out.ndim() >= 2 && input.shape() == out.shape() &&
-              other.ndim() > 0 && other.IsContiguous()) {
+          if (!flat_ok && input.IsContiguous() && out.ndim() >= 2 &&
+              input.shape() == out.shape() && other.ndim() > 0 &&
+              other.IsContiguous()) {
             const auto c = out.size(-1);
             if (c > 0 && (c % 16) == 0 &&
                 c <= static_cast<Tensor::Size>(
