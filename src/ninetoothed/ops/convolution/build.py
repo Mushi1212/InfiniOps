@@ -1,13 +1,9 @@
-import os
 import sys
 from pathlib import Path
 
 import ninetoothed
 import ninetoothed.language as ntl
-import triton
-import triton.language as tl
 from ninetoothed import Tensor
-from ninetoothed.backends.materializers.triton import build_gpu_aot_module
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
 if _NINETOOTHED_DIR not in sys.path:
@@ -16,9 +12,7 @@ if _NINETOOTHED_DIR not in sys.path:
 from target_config import conv2d_schedule  # noqa: E402
 
 _DTYPES = ("float32", "float16", "bfloat16")
-_BLOCK_SIZE_M, _BLOCK_SIZE_N, _BLOCK_SIZE_K, _NUM_WARPS, _NUM_STAGES = (
-    conv2d_schedule()
-)
+_BLOCK_SIZE_M, _BLOCK_SIZE_N, _BLOCK_SIZE_K, _NUM_WARPS, _NUM_STAGES = conv2d_schedule()
 
 _CONFIGS = tuple(
     (
@@ -33,51 +27,6 @@ _CONFIGS = tuple(
     )
     for name in _DTYPES
 )
-
-
-@triton.jit
-def _patch(X, W, Bias, Y, has_bias):
-    # NCHW [B,3,14,14364] -> [B,1152,1,1026]. Fuse patch gather and GEMM.
-    b = tl.program_id(2)
-    m = tl.program_id(0) * 64 + tl.arange(0, 64)
-    n = tl.program_id(1) * 64 + tl.arange(0, 64)
-    acc = tl.zeros((64, 64), tl.float32)
-    for t in range(19):
-        k = t * 32 + tl.arange(0, 32)
-        off = (b * 42 + k // 14) * 14364 + k % 14
-        x = tl.load(X + m[:, None] * 14 + off[None, :],
-                    (m[:, None] < 1026) & (k[None, :] < 588), 0.)
-        w = tl.load(W + n[:, None] * 588 + k[None, :], k[None, :] < 588, 0.)
-        acc += tl.dot(x, tl.trans(w))
-    if has_bias:
-        acc += tl.load(Bias + n)[None, :].to(tl.float32)
-    tl.store(Y + (b * 1152 + n[None, :]) * 1026 + m[:, None], acc, m[:, None] < 1026)
-
-
-def _build_iluvatar(output_dir):
-    signature = dict.fromkeys(("X", "W", "Bias", "Y"), "*bf16")
-    signature.update(has_bias="i32")
-    params = "const void* x, const void* w, const void* bias, void* y, int batch"
-    decl = f"int launch_iluvatar_convolution(void* stream, {params})"
-    launch = decl + """ {{
-  int index = -1;
-{dispatch_cases}
-  int has_bias = bias != nullptr;
-  void* args[] = {{&x, &w, &bias, &y, &has_bias}};
-  return LaunchVariant(index, stream, 17, 18, batch, args, sizeof(args) / sizeof(args[0]));
-}}"""
-    build_gpu_aot_module(
-        output_dir=output_dir,
-        op_name="convolution",
-        header_code="#pragma once\n" + decl + ";\n",
-        stub_cpp_code="",
-        kernel_fn=_patch,
-        launch_fn_code=launch,
-        variants=[
-            dict(signature=signature, constants={}, dispatch_cond="true",
-                 dispatch_var="index", num_warps=4, num_stages=2)
-        ],
-    )
 
 
 def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
@@ -111,7 +60,7 @@ def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
             acc += ntl.dot(lhs[k], rhs[k])
         bias_scale = ntl.cast(has_bias, ntl.float32)
         acc = acc + bias_scale * ntl.cast(bias, ntl.float32)
-        output = ntl.cast(acc, output.dtype)
+        output = ntl.cast(acc, output.dtype)  # noqa: F841
 
     tensors = (
         Tensor(6, other=0, dtype=dtype),
@@ -124,10 +73,6 @@ def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
 
 
 def build(output_dir):
-    if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
-        _build_iluvatar(output_dir)
-        return
-
     variant_dir = output_dir / "convolution"
     variant_dir.mkdir(parents=True, exist_ok=True)
     ninetoothed.build(

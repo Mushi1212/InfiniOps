@@ -2,9 +2,9 @@
 #define INFINI_OPS_NINETOOTHED_CONVOLUTION_H_
 
 #include <cassert>
-#include <stdexcept>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include "base/convolution.h"
@@ -29,16 +29,9 @@ class NineToothedConvolutionImpl : public Convolution {
                        const bool transposed,
                        const std::vector<int64_t> output_padding,
                        const int64_t groups, Tensor out) {
-#ifdef WITH_ILUVATAR
-    if (input.dtype() != DataType::kBFloat16 || input.ndim() != 4 || input.size(1) != 3 ||
-        input.size(2) != 14 || input.size(3) != 14364 ||
-        weight.shape() != Tensor::Shape{1152, 3, 14, 14} ||
-        !weight.IsContiguous() || !input.IsContiguous() || !out.IsContiguous() ||
-        (bias && (!bias->IsContiguous() || bias->numel() != 1152)) ||
-        out.numel() > INT32_MAX) return false;
-#endif
     if (transposed || groups != 1) return false;
-    if (input.ndim() != 4 || weight.ndim() != 4 || out.ndim() != 4) return false;
+    if (input.ndim() != 4 || weight.ndim() != 4 || out.ndim() != 4)
+      return false;
     if (stride.size() != 2 || padding.size() != 2 || dilation.size() != 2 ||
         output_padding.size() != 2) {
       return false;
@@ -61,7 +54,8 @@ class NineToothedConvolutionImpl : public Convolution {
     }
     if (ninetoothed::DataTypeIndex(input.dtype()) < 0) return false;
     if (bias.has_value() && bias->dtype() != input.dtype()) return false;
-    // Require contiguous weight so [C_out, C_in, kH, kW] flattens cleanly to [C_out, K].
+    // Require contiguous weight so [C_out, C_in, kH, kW] flattens cleanly to
+    // [C_out, K].
     const auto& ws = weight.shape();
     const auto& wst = weight.strides();
     if (wst.size() == 4) {
@@ -77,18 +71,11 @@ class NineToothedConvolutionImpl : public Convolution {
   }
 
   void operator()(const Tensor input, const Tensor weight,
-                  std::optional<Tensor> bias,
-                  const std::vector<int64_t> stride,
+                  std::optional<Tensor> bias, const std::vector<int64_t> stride,
                   const std::vector<int64_t> padding,
                   const std::vector<int64_t> dilation, const bool transposed,
                   const std::vector<int64_t> output_padding,
                   const int64_t groups, Tensor out) const override {
-#ifdef WITH_ILUVATAR
-    const int rc = launch_iluvatar_convolution(
-        stream_, input.data(), weight.data(), bias ? bias->data() : nullptr,
-        out.data(), input.size(0));
-    if (rc != 0) throw std::runtime_error("Iluvatar Convolution launch failed");
-#else
     assert(supports(input, weight, bias, stride, padding, dilation, transposed,
                     output_padding, groups, out) &&
            "NineToothed `Convolution` received unsupported arguments");
@@ -135,10 +122,10 @@ class NineToothedConvolutionImpl : public Convolution {
                                      input_6d_shape, input_6d_strides);
     ninetoothed::Tensor weight_tensor(const_cast<void*>(weight.data()),
                                       weight_2d_shape, weight_2d_strides);
-    ninetoothed::Tensor bias_tensor(
-        bias.has_value() ? const_cast<void*>(bias->data())
-                         : const_cast<void*>(out.data()),
-        bias_2d_shape, bias_2d_strides);
+    ninetoothed::Tensor bias_tensor(bias.has_value()
+                                        ? const_cast<void*>(bias->data())
+                                        : const_cast<void*>(out.data()),
+                                    bias_2d_shape, bias_2d_strides);
     ninetoothed::Tensor has_bias_tensor(has_bias_value, empty_shape,
                                         empty_strides);
     ninetoothed::Tensor out_tensor(out);
@@ -152,7 +139,6 @@ class NineToothedConvolutionImpl : public Convolution {
         static_cast<NineToothedStream>(stream_), input_tensor, weight_tensor,
         bias_tensor, has_bias_tensor, out_tensor, dtype_index);
     assert(result == 0 && "NineToothed `Convolution` launch failed");
-#endif
   }
 };
 
