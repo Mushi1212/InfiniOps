@@ -5,7 +5,7 @@ _CONFIGS = tuple(
     (
         (),
         {"dtype": dtype, "bucket": bucket, "block_size": width},
-        {"num_warps": 8 if width >= 4096 else 4},
+        {"num_warps": 16},
     )
     for dtype in (ninetoothed.float16, ninetoothed.bfloat16, ninetoothed.float32)
     for bucket, width in enumerate((1024, 4096, 8192))
@@ -17,7 +17,9 @@ def premake(dtype, bucket, block_size):
 
     def arrangement(input, residual, weight, has_weight, eps, num_normalized_elements):
         def arrange(tensor):
-            return tensor.tile(tile_shape)
+            row = tensor.tile(tile_shape)[:, 0].unsqueeze(1)
+            row.dtype = row.dtype.squeeze(0)
+            return row
 
         return (
             arrange(input),
