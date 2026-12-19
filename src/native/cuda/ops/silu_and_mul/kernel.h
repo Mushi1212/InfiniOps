@@ -35,11 +35,12 @@ class CudaSiluAndMul : public SiluAndMul {
         const auto num_rows = hidden_size == 0 ? 0 : out.numel() / hidden_size;
         const bool nt_ok =
             input.IsContiguous() && out.IsContiguous() &&
-            input.dtype() == out.dtype() && dtype_ok &&
-            hidden_size > 0 && (hidden_size % 16) == 0 &&
+            input.dtype() == out.dtype() && dtype_ok && hidden_size > 0 &&
+            (hidden_size % 16) == 0 &&
             hidden_size <= static_cast<Tensor::Size>(
                                std::numeric_limits<int32_t>::max() / 2) &&
             num_rows > 0 &&
+            out.numel() <= std::numeric_limits<int32_t>::max() &&
             num_rows <= static_cast<Tensor::Size>(
                             std::numeric_limits<uint32_t>::max()) &&
             (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&

@@ -1,12 +1,13 @@
 #ifndef INFINI_OPS_NINETOOTHED_SILU_AND_MUL_H_
 #define INFINI_OPS_NINETOOTHED_SILU_AND_MUL_H_
 
-#include <cassert>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 #include "base/silu_and_mul.h"
 #include "data_type.h"
+#include "ninetoothed/tensor.h"
 #include "silu_and_mul/infini_ops_ninetoothed_silu_and_mul.h"
 
 namespace infini::ops {
@@ -33,12 +34,12 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
     }
     const auto hidden_size = out.size(-1);
     if (hidden_size == 0 || (hidden_size % 16) != 0 ||
-        hidden_size >
-            static_cast<Tensor::Size>(std::numeric_limits<int32_t>::max() / 2)) {
+        hidden_size > static_cast<Tensor::Size>(
+                          std::numeric_limits<int32_t>::max() / 2)) {
       return false;
     }
     const auto num_rows = out.numel() / hidden_size;
-    if (num_rows == 0 ||
+    if (out.numel() > std::numeric_limits<int32_t>::max() || num_rows == 0 ||
         num_rows >
             static_cast<Tensor::Size>(std::numeric_limits<uint32_t>::max())) {
       return false;
@@ -56,22 +57,17 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
     if (output_size_ == 0) {
       return;
     }
-    int dtype_code = -1;
-    if (out_type_ == DataType::kFloat16) {
-      dtype_code = 0;
-    } else if (out_type_ == DataType::kBFloat16) {
-      dtype_code = 1;
-    } else if (out_type_ == DataType::kFloat32) {
-      dtype_code = 2;
-    }
-    assert(dtype_code >= 0 &&
-           "NineToothed `SiluAndMul` supports only float16, bfloat16, and "
-           "float32");
-    const int64_t H = static_cast<int64_t>(hidden_size_);
-    const int64_t num_rows = static_cast<int64_t>(output_size_ / hidden_size_);
+    std::uint64_t in_size = input.numel(), out_size = output_size_;
+    std::int64_t stride = 1;
+    auto width = static_cast<std::int32_t>(hidden_size_);
     const int rc = launch_infini_ops_ninetoothed_silu_and_mul(
-        stream_, input.data(), out.data(), num_rows, 2 * H, H, H, dtype_code);
-    assert(rc == 0 && "NineToothed `SiluAndMul` launch failed");
+        stream_,
+        ninetoothed::Tensor(const_cast<void*>(input.data()), &in_size, &stride),
+        NineToothedTensor{&width, nullptr, nullptr},
+        ninetoothed::Tensor(out.data(), &out_size, &stride),
+        ninetoothed::DataTypeIndex(out.dtype()));
+    if (rc != 0)
+      throw std::runtime_error("NineToothed silu_and_mul launch failed");
   }
 };
 
