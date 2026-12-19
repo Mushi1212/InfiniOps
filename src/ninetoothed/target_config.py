@@ -111,3 +111,8 @@ def causal_conv_schedule() -> tuple[int, int]:
 def recurrent_delta_schedule() -> tuple[int, int]:
     """Use a single native warp to avoid cross-warp norm reductions."""
     return 16, 1
+
+
+def bilinear_schedule() -> tuple[int, int]:
+    """Return output elements per tile and warps per workgroup."""
+    return 256, warps_for_threads(256)

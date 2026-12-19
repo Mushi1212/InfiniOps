@@ -215,6 +215,11 @@ if(WITH_NINETOOTHED)
         --output-dir "${_ninetoothed_output_dir}")
     if(INFINI_OPS_NINETOOTHED_OPS)
         string(REPLACE "," ";" _ninetoothed_ops_list "${INFINI_OPS_NINETOOTHED_OPS}")
+        # Keep restricted AOT lists in sync with Torch-free resize dispatch.
+        if((WITH_METAX OR WITH_NVIDIA) AND NOT WITH_TORCH)
+            list(APPEND _ninetoothed_ops_list upsample_bilinear2d)
+            list(REMOVE_DUPLICATES _ninetoothed_ops_list)
+        endif()
         list(APPEND _ninetoothed_generator_args --ops ${_ninetoothed_ops_list})
     endif()
 

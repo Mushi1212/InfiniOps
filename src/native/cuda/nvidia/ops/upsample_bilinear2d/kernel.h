@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "base/upsample_bilinear2d.h"
@@ -34,6 +35,23 @@ template <>
 class Operator<UpsampleBilinear2d, Device::Type::kNvidia, 0>
     : public UpsampleBilinear2d {
  public:
+  // Yield only if Slot 9 is actually part of this dispatch unit.
+  // Explicit native requests and native-only profiles keep Slot 0.
+  template <
+      class Preferred = Operator<UpsampleBilinear2d, Device::Type::kNvidia, 9>>
+  static bool supports(const Config& config, const Tensor& input,
+                       const std::vector<int64_t>& size, bool align,
+                       std::optional<double> sh, std::optional<double> sw,
+                       const Tensor& out) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<UpsampleBilinear2d, Preferred>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          Preferred::supports(input, size, align, sh, sw, out))
+        return false;
+    }
+    return supports(input, size, align, sh, sw, out);
+  }
+
   static bool supports(const Tensor input,
                        const std::vector<std::int64_t> output_size,
                        const bool align_corners,

@@ -2325,6 +2325,16 @@ if __name__ == "__main__":
 
     if config_path is not None:
         config = ops_config.load_ops_config(config_path)
+        # Older GPU profiles only declared the resize API. Use its AOT
+        # implementation in Torch-free builds, preserving explicit slot lists.
+        resize = "upsample_bilinear2d"
+        if (
+            args.with_ninetoothed
+            and not args.with_torch
+            and {"metax", "nvidia"}.intersection(args.devices)
+            and config.get(resize, {}).get("public_api_only")
+        ):
+            config[resize] = {"implementations": (9,), "headers": None}
         ops = _select_ops_from_config(ops, config, config_path)
 
     ops = _filter_ops(
