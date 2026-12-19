@@ -1,13 +1,14 @@
 #ifndef INFINI_OPS_NINETOOTHED_RESHAPE_AND_CACHE_FLASH_H_
 #define INFINI_OPS_NINETOOTHED_RESHAPE_AND_CACHE_FLASH_H_
 
-#include <cassert>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
 
 #include "base/reshape_and_cache_flash.h"
 #include "data_type.h"
+#include "ninetoothed/tensor.h"
 #include "reshape_and_cache_flash/infini_ops_ninetoothed_reshape_and_cache_flash.h"
 
 namespace infini::ops {
@@ -72,26 +73,26 @@ class NineToothedReshapeAndCacheFlashImpl : public ReshapeAndCacheFlash {
     if (num_tokens_ == 0) {
       return;
     }
-    int dtype_code = -1;
-    if (dtype_ == DataType::kFloat16) {
-      dtype_code = 0;
-    } else if (dtype_ == DataType::kBFloat16) {
-      dtype_code = 1;
-    } else if (dtype_ == DataType::kFloat32) {
-      dtype_code = 2;
-    }
-    assert(dtype_code >= 0 &&
-           "NineToothed `ReshapeAndCacheFlash` supports only float16, "
-           "bfloat16, and float32");
-    const int64_t total_elems = static_cast<int64_t>(num_heads_ * head_size_);
+    const auto width = num_heads_ * head_size_;
+    std::uint64_t shape[] = {num_tokens_, width};
+    std::uint64_t mapping[] = {num_tokens_, 1};
+    std::int64_t unit[] = {1, 1};
+    std::int64_t ks[] = {key_token_stride_, 1};
+    std::int64_t vs[] = {value_token_stride_, 1};
+    std::uint64_t pages[] = {key_cache.size(0), block_size_, width};
+    std::int64_t kc[] = {key_cache_block_stride_, key_cache_page_stride_, 1};
+    std::int64_t vc[] = {value_cache_block_stride_, value_cache_page_stride_,
+                         1};
     const int rc = launch_infini_ops_ninetoothed_reshape_and_cache_flash(
-        stream_, key.data(), value.data(), slot_mapping.data(),
-        key_cache.data(), value_cache.data(), static_cast<int64_t>(num_tokens_),
-        key_token_stride_, value_token_stride_, key_cache_block_stride_,
-        key_cache_page_stride_, value_cache_block_stride_,
-        value_cache_page_stride_, static_cast<int64_t>(block_size_),
-        total_elems, dtype_code);
-    assert(rc == 0 && "NineToothed `ReshapeAndCacheFlash` launch failed");
+        stream_, ninetoothed::Tensor(const_cast<void*>(key.data()), shape, ks),
+        ninetoothed::Tensor(const_cast<void*>(value.data()), shape, vs),
+        ninetoothed::Tensor(const_cast<void*>(slot_mapping.data()), mapping,
+                            unit),
+        ninetoothed::Tensor(key_cache.data(), pages, kc),
+        ninetoothed::Tensor(value_cache.data(), pages, vc),
+        ninetoothed::DataTypeIndex(dtype_));
+    if (rc != 0)
+      throw std::runtime_error("NineToothed cache scatter launch failed");
   }
 };
 
@@ -129,7 +130,6 @@ class Operator<ReshapeAndCacheFlash, Device::Type::kIluvatar, 9>
   using detail::NineToothedReshapeAndCacheFlashImpl::operator();
 };
 #endif
-
 
 #ifdef WITH_ASCEND
 template <>
