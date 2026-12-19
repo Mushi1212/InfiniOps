@@ -2,9 +2,9 @@
 #define INFINI_OPS_NINETOOTHED_SOFTMAX_H_
 
 #include <cassert>
-#include <stdexcept>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 
 #include "base/softmax.h"
 #include "data_type.h"
@@ -22,17 +22,16 @@ class NineToothedSoftmaxImpl : public Softmax {
 
   static bool supports(const Tensor input, const int64_t dim,
                        const std::optional<DataType> dtype, Tensor out) {
-#ifdef WITH_ILUVATAR
-    if (input.dtype() != DataType::kBFloat16 || input.ndim() < 1 || input.size(-1) != 1026 || input.numel() > INT32_MAX) return false;
-#endif
     if (input.ndim() < 1 || input.shape() != out.shape()) return false;
-    const int64_t norm_dim = dim < 0 ? dim + static_cast<int64_t>(input.ndim()) : dim;
+    const int64_t norm_dim =
+        dim < 0 ? dim + static_cast<int64_t>(input.ndim()) : dim;
     if (norm_dim != static_cast<int64_t>(input.ndim()) - 1) return false;
     if (input.size(norm_dim) > 4096) return false;
     if (input.dtype() != out.dtype()) return false;
     if (dtype.has_value() && *dtype != out.dtype()) return false;
     if (ninetoothed::DataTypeIndex(out.dtype()) < 0) return false;
-    // Require contiguous tensors so leading dims flatten cleanly into [rows, dim_size].
+    // Require contiguous tensors so leading dims flatten cleanly into [rows,
+    // dim_size].
     auto is_contiguous = [](const Tensor& t) {
       const auto& sh = t.shape();
       const auto& st = t.strides();
@@ -50,11 +49,6 @@ class NineToothedSoftmaxImpl : public Softmax {
   void operator()(const Tensor input, const int64_t dim,
                   const std::optional<DataType> dtype,
                   Tensor out) const override {
-#ifdef WITH_ILUVATAR
-    const int rc = launch_iluvatar_softmax(
-        stream_, input.data(), out.data(), out.numel() / 1026, 1026);
-    if (rc != 0) throw std::runtime_error("Iluvatar Softmax launch failed");
-#else
     assert(supports(input, dim, dtype, out) &&
            "NineToothed `Softmax` received unsupported arguments");
     if (out.numel() == 0) return;
@@ -85,7 +79,6 @@ class NineToothedSoftmaxImpl : public Softmax {
         static_cast<NineToothedStream>(stream_), input_tensor, out_tensor,
         dtype_index, bucket);
     assert(result == 0 && "NineToothed `Softmax` launch failed");
-#endif
   }
 };
 

@@ -1,14 +1,10 @@
 import itertools
-import os
 import sys
 from pathlib import Path
 
 import ninetoothed
 import ninetoothed.language as ntl
-import triton
-import triton.language as tl
 from ninetoothed import Tensor
-from ninetoothed.backends.materializers.triton import build_gpu_aot_module
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
 if _NINETOOTHED_DIR not in sys.path:
@@ -39,40 +35,6 @@ _CONFIGS = tuple(
 )
 
 
-@triton.jit
-def _softmax(X, Y, cols):
-    row = tl.program_id(0)
-    j = tl.arange(0, 2048)
-    off = row * cols + j
-    x = tl.load(X + off, j < cols, -float("inf")).to(tl.float32)
-    p = tl.exp(x - tl.max(x, 0))
-    tl.store(Y + off, p / tl.sum(p, 0), j < cols)
-
-
-def _build_iluvatar(output_dir):
-    signature = dict(X="*bf16", Y="*bf16", cols="i32")
-    params = "const void* x, void* y, int rows, int cols"
-    decl = f"int launch_iluvatar_softmax(void* stream, {params})"
-    launch = decl + """ {{
-  int index = -1;
-{dispatch_cases}
-  void* args[] = {{&x, &y, &cols}};
-  return LaunchVariant(index, stream, rows, 1, 1, args, sizeof(args) / sizeof(args[0]));
-}}"""
-    build_gpu_aot_module(
-        output_dir=output_dir,
-        op_name="softmax",
-        header_code="#pragma once\n" + decl + ";\n",
-        stub_cpp_code="",
-        kernel_fn=_softmax,
-        launch_fn_code=launch,
-        variants=[
-            dict(signature=signature, constants={}, dispatch_cond="true",
-                 dispatch_var="index", num_warps=1, num_stages=2)
-        ],
-    )
-
-
 def premake(dtype=None, bucket=0, block_size=2048):
     def arrangement(x, out):
         return x.tile((1, block_size)), out.tile((1, block_size))
@@ -82,7 +44,7 @@ def premake(dtype=None, bucket=0, block_size=2048):
         row_minus_max = xf - ntl.max(xf)
         numerator = ntl.exp(row_minus_max)
         denominator = ntl.sum(numerator)
-        out = ntl.cast(numerator / denominator, out.dtype)
+        out = ntl.cast(numerator / denominator, out.dtype)  # noqa: F841
 
     tensors = (
         Tensor(2, other=float("-inf"), dtype=dtype),
@@ -92,10 +54,6 @@ def premake(dtype=None, bucket=0, block_size=2048):
 
 
 def build(output_dir):
-    if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
-        _build_iluvatar(output_dir)
-        return
-
     variant_dir = output_dir / "softmax"
     variant_dir.mkdir(parents=True, exist_ok=True)
     ninetoothed.build(
