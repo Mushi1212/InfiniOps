@@ -1,24 +1,38 @@
-import ninetoothed
 import ninetoothed.language as ntl
+
+import ninetoothed
+
+_VECTOR_WIDTH = 16
+# (bucket, block_size, num_warps)
+_BUCKET_CONFIGS = ((0, 1024, 4), (1, 4096, 4), (2, 8192, 8))
 
 _CONFIGS = tuple(
     (
         (),
-        {"dtype": dtype, "bucket": bucket, "block_size": width},
-        {"num_warps": 16},
+        {"dtype": dtype, "bucket": bucket, "block_size": block_size},
+        {"num_warps": num_warps},
     )
     for dtype in (ninetoothed.float16, ninetoothed.bfloat16, ninetoothed.float32)
-    for bucket, width in enumerate((1024, 4096, 8192))
+    for bucket, block_size, num_warps in _BUCKET_CONFIGS
 )
 
 
 def premake(dtype, bucket, block_size):
-    tile_shape = (1, block_size)
+    # AOT v1 assigns unit stride to the static lane axis. Permute it last so
+    # each dilated column offset and its bounds check are shared by all lanes.
+    shape = (None, _VECTOR_WIDTH, None)
+    tile_shape = (1, block_size // _VECTOR_WIDTH, _VECTOR_WIDTH)
+    tile_strides = (_VECTOR_WIDTH, block_size, _VECTOR_WIDTH)
+    tile_dilation = (1, _VECTOR_WIDTH, 1)
 
     def arrangement(input, residual, weight, has_weight, eps, num_normalized_elements):
         def arrange(tensor):
-            row = tensor.tile(tile_shape)[:, 0].unsqueeze(1)
-            row.dtype = row.dtype.squeeze(0)
+            row = (
+                tensor.permute((0, 2, 1))
+                .tile(tile_shape, strides=tile_strides, dilation=tile_dilation)[:, 0, 0]
+                .unsqueeze(1)
+            )
+            row.dtype = row.dtype.squeeze(0).flatten()
             return row
 
         return (
@@ -49,9 +63,9 @@ def premake(dtype, bucket, block_size):
         arrangement,
         application,
         (
-            ninetoothed.Tensor(2, other=0, dtype=dtype),
-            ninetoothed.Tensor(2, other=0, dtype=dtype),
-            ninetoothed.Tensor(2, dtype=dtype),
+            ninetoothed.Tensor(shape=shape, other=0, dtype=dtype),
+            ninetoothed.Tensor(shape=shape, other=0, dtype=dtype),
+            ninetoothed.Tensor(shape=shape, dtype=dtype),
             ninetoothed.Tensor(0, dtype=ninetoothed.int32),
             ninetoothed.Tensor(0, dtype=ninetoothed.float64),
             ninetoothed.Tensor(0, dtype=ninetoothed.int64),
