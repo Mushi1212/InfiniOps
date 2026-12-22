@@ -67,6 +67,10 @@ ascendc_library(no_workspace_kernel STATIC
     reshape_and_cache_flash/op_kernel/reshape_and_cache_flash.cpp
     paged_attention/op_kernel/paged_attention.cpp
     paged_attention/op_kernel/paged_attention_fai.cpp
+    qwen35_ops/op_kernel/fused_gated_delta_net_gating.cpp
+    qwen35_ops/op_kernel/mrope.cpp
+    qwen35_ops/op_kernel/causal_conv1d.cpp
+    qwen35_ops/op_kernel/gated_delta_rule.cpp
 )
 
 # `CANN 8.5.1` installs host objects under `objects-<CONFIG>/`, while
