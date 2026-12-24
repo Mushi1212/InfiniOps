@@ -8,25 +8,29 @@ class Operator<MoeFusedDense, Device::Type::kNvidia, 0> : public MoeFusedDense {
            const Tensor w2, const Tensor weights, const Tensor ids,
            const Tensor sorted, const Tensor experts, const Tensor total,
            size_t block_size, const std::optional<Tensor> bias1 = std::nullopt,
-           const std::optional<Tensor> bias2 = std::nullopt);
+           const std::optional<Tensor> bias2 = std::nullopt,
+           const std::string activation = "silu");
   size_t workspace_size_in_bytes() const override;
   static bool supports(Tensor output, const Tensor hidden, const Tensor w13,
                        const Tensor w2, const Tensor weights, const Tensor ids,
                        const Tensor sorted, const Tensor experts,
                        const Tensor total, size_t block_size,
                        const std::optional<Tensor> bias1 = std::nullopt,
-                       const std::optional<Tensor> bias2 = std::nullopt) {
-    return MoeFusedDense::supports(output, hidden, w13, w2, weights, ids,
+                       const std::optional<Tensor> bias2 = std::nullopt,
+                       const std::string activation = "silu") {
+    return activation == "silu" &&
+           MoeFusedDense::supports(output, hidden, w13, w2, weights, ids,
                                    sorted, experts, total, block_size, bias1,
-                                   bias2) &&
+                                   bias2, activation) &&
            SupportsLayout(hidden, w13, w2);
   }
-  void operator()(
-      Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2,
-      const Tensor weights, const Tensor ids, const Tensor sorted,
-      const Tensor experts, const Tensor total, size_t block_size,
-      const std::optional<Tensor> bias1 = std::nullopt,
-      const std::optional<Tensor> bias2 = std::nullopt) const override;
+  void operator()(Tensor output, const Tensor hidden, const Tensor w13,
+                  const Tensor w2, const Tensor weights, const Tensor ids,
+                  const Tensor sorted, const Tensor experts, const Tensor total,
+                  size_t block_size,
+                  const std::optional<Tensor> bias1 = std::nullopt,
+                  const std::optional<Tensor> bias2 = std::nullopt,
+                  const std::string activation = "silu") const override;
 
  private:
   static bool SupportsLayout(const Tensor hidden, const Tensor w13,

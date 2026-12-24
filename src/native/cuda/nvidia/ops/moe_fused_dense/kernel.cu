@@ -675,22 +675,58 @@ MoeStatus calculate_typed(const MoeFusedDenseInfo &info,
 }
 
 } // namespace
-Operator<MoeFusedDense, Device::Type::kNvidia, 0>::Operator(Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2, const Tensor weights, const Tensor ids, const Tensor sorted, const Tensor experts, const Tensor total, size_t block_size, const std::optional<Tensor> bias1, const std::optional<Tensor> bias2) : MoeFusedDense(output, hidden, w13, w2, weights, ids, sorted, experts, total, block_size, bias1, bias2) { moe_detail::Require(SupportsLayout(hidden,w13,w2)); }
-size_t Operator<MoeFusedDense, Device::Type::kNvidia, 0>::workspace_size_in_bytes() const {
-  const auto& v=metadata_; MoeFusedDenseInfo info{v[1].size(0),v[1].size(1),v[2].size(0),v[3].size(2),v[5].size(1),v[6].numel(),v[7].numel(),block_size_,v[1].dtype()};
+Operator<MoeFusedDense, Device::Type::kNvidia, 0>::Operator(
+    Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2,
+    const Tensor weights, const Tensor ids, const Tensor sorted,
+    const Tensor experts, const Tensor total, size_t block_size,
+    const std::optional<Tensor> bias1, const std::optional<Tensor> bias2,
+    const std::string activation)
+    : MoeFusedDense(output, hidden, w13, w2, weights, ids, sorted, experts,
+                    total, block_size, bias1, bias2, activation) {
+  moe_detail::Require(activation == "silu" && SupportsLayout(hidden, w13, w2));
+}
+size_t Operator<MoeFusedDense, Device::Type::kNvidia,
+                0>::workspace_size_in_bytes() const {
+  const auto& v = metadata_;
+  MoeFusedDenseInfo info{v[1].size(0), v[1].size(1), v[2].size(0),
+                         v[3].size(2), v[5].size(1), v[6].numel(),
+                         v[7].numel(), block_size_,  v[1].dtype()};
   return workspace_size(info);
 }
-void Operator<MoeFusedDense, Device::Type::kNvidia, 0>::operator()(Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2, const Tensor weights, const Tensor ids, const Tensor sorted, const Tensor experts, const Tensor total, size_t block_size, const std::optional<Tensor> bias1, const std::optional<Tensor> bias2) const {
+void Operator<MoeFusedDense, Device::Type::kNvidia, 0>::operator()(
+    Tensor output, const Tensor hidden, const Tensor w13, const Tensor w2,
+    const Tensor weights, const Tensor ids, const Tensor sorted,
+    const Tensor experts, const Tensor total, size_t block_size,
+    const std::optional<Tensor> bias1, const std::optional<Tensor> bias2,
+    const std::string activation) const {
   MoeDeviceGuard device_guard{metadata_[0].device().index()};
-  Invocation(output, hidden, w13, w2, weights, ids, sorted, experts, total, block_size, bias1, bias2); MoeFusedDenseInfo info{hidden.size(0),hidden.size(1),w13.size(0),w2.size(2),ids.size(1),sorted.numel(),experts.numel(),block_size,hidden.dtype()};
-  moe_detail::Require(SupportsLayout(hidden,w13,w2));
-  std::vector<Tensor> views{output, hidden, w13, w2, weights, ids, sorted, experts, total};
+  Invocation(output, hidden, w13, w2, weights, ids, sorted, experts, total,
+             block_size, bias1, bias2, activation);
+  MoeFusedDenseInfo info{hidden.size(0),  hidden.size(1), w13.size(0),
+                         w2.size(2),      ids.size(1),    sorted.numel(),
+                         experts.numel(), block_size,     hidden.dtype()};
+  moe_detail::Require(activation == "silu" && SupportsLayout(hidden, w13, w2));
+  std::vector<Tensor> views{output, hidden, w13,     w2,   weights,
+                            ids,    sorted, experts, total};
   if (bias1) views.push_back(*bias1);
   if (bias2) views.push_back(*bias2);
-  moe_detail::Workspace(workspace_,workspace_size_in_bytes_,workspace_size(info),views);
-  auto stream=static_cast<cudaStream_t>(stream_);
-  if(hidden.dtype()==DataType::kFloat16) Check(calculate_typed<half,cutlass::half_t>(info,workspace_,workspace_size_in_bytes_,output.data(),hidden.data(),w13.data(),w2.data(),weights.data(),ids.data(),sorted.data(),experts.data(),total.data(),bias1 ? bias1->data() : nullptr,bias2 ? bias2->data() : nullptr,stream));
-  else Check(calculate_typed<__nv_bfloat16,cutlass::bfloat16_t>(info,workspace_,workspace_size_in_bytes_,output.data(),hidden.data(),w13.data(),w2.data(),weights.data(),ids.data(),sorted.data(),experts.data(),total.data(),bias1 ? bias1->data() : nullptr,bias2 ? bias2->data() : nullptr,stream));
+  moe_detail::Workspace(workspace_, workspace_size_in_bytes_,
+                        workspace_size(info), views);
+  auto stream = static_cast<cudaStream_t>(stream_);
+  if (hidden.dtype() == DataType::kFloat16)
+    Check(calculate_typed<half, cutlass::half_t>(
+        info, workspace_, workspace_size_in_bytes_, output.data(),
+        hidden.data(), w13.data(), w2.data(), weights.data(), ids.data(),
+        sorted.data(), experts.data(), total.data(),
+        bias1 ? bias1->data() : nullptr, bias2 ? bias2->data() : nullptr,
+        stream));
+  else
+    Check(calculate_typed<__nv_bfloat16, cutlass::bfloat16_t>(
+        info, workspace_, workspace_size_in_bytes_, output.data(),
+        hidden.data(), w13.data(), w2.data(), weights.data(), ids.data(),
+        sorted.data(), experts.data(), total.data(),
+        bias1 ? bias1->data() : nullptr, bias2 ? bias2->data() : nullptr,
+        stream));
   MOE_CHECK_CUDA(cudaGetLastError());
 }
 
