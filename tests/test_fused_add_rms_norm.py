@@ -1,9 +1,8 @@
 import infini.ops
 import pytest
+
 import torch
-
 from tests.utils import clone_strided, get_stream, randn_strided
-
 
 _TEST_CASES = (
     ((1, 4), None, None),
@@ -71,6 +70,34 @@ def test_fused_add_rms_norm(
     assert result is None
     torch.testing.assert_close(input, expected_input, rtol=rtol, atol=atol)
     torch.testing.assert_close(residual, expected_residual, rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float32))
+@pytest.mark.parametrize("shape", ((1, 1, 1536), (1, 7, 5376)))
+def test_fused_add_matches_native_rms_norm(device, implementation_index, dtype, shape):
+    """Match the rounded residual and the native RMSNorm multiplication order."""
+    if device != "cuda" or implementation_index != 0:
+        pytest.skip("Native CUDA-family kernels only")
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 is unavailable")
+
+    generator = torch.Generator().manual_seed(42)
+    x, residual = [
+        torch.randn(shape, generator=generator).to(device=device, dtype=dtype)
+        for _ in range(2)
+    ]
+    weight = torch.randn(shape[-1], generator=generator).to(device=device, dtype=dtype)
+    summed = (x.float() + residual.float()).to(dtype)
+    expected = torch.empty_like(summed)
+    stream = get_stream(x.device)
+    infini.ops.rms_norm(
+        summed, weight, 1e-6, expected, implementation_index=0, stream=stream
+    )
+    infini.ops.fused_add_rms_norm(
+        x, residual, weight, 1e-6, implementation_index=0, stream=stream
+    )
+    torch.testing.assert_close(residual, summed, rtol=0, atol=0)
+    torch.testing.assert_close(x, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("width", (4, 8, 16, 128))
