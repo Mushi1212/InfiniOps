@@ -4,6 +4,7 @@
   "cast": {"implementations": [0]},
   "cat": {"implementations": [0]},
   "causal_conv1d": {"implementations": [0]},
+  "causal_window_softmax": {"implementations": [0]},
   "chunk_gated_delta_rule": {"implementations": [0]},
   "clamp": {"implementations": [0]},
   "conv1d": {"implementations": [0]},
