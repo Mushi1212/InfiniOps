@@ -77,3 +77,55 @@ def test_copy_preserves_kv_cache_outside_slice(dtype, non_blocking, device):
     assert torch.equal(out, expected)
     assert torch.equal(cache[:, :, :4, :], before[:, :, :4, :])
     assert torch.equal(cache[:, :, 7:, :], before[:, :, 7:, :])
+
+
+@pytest.mark.parametrize("non_blocking", (False, True))
+@pytest.mark.parametrize(
+    "dtype", (torch.float32, torch.float16, torch.bfloat16, torch.int64)
+)
+def test_copy_vector_and_row_fast_paths(dtype, non_blocking, device):
+    def check(src, dst):
+        expected = src.expand_as(dst).clone()
+        _copy(src, non_blocking, dst)
+        assert torch.equal(dst, expected)
+
+    def make(shape):
+        if dtype == torch.int64:
+            return torch.randint(-1000, 1000, shape, dtype=dtype, device=device)
+        return torch.randn(shape, dtype=dtype, device=device)
+
+    # Contiguous with non-16B-multiple tail (CopyKernelContiguousVector tail loop).
+    src_tail = make((13, 17))
+    check(src_tail, torch.empty_like(src_tail))
+
+    # Unaligned storage offset (scalar contiguous and scalar row paths).
+    base_src = make((257,))
+    base_dst = torch.empty_like(base_src)
+    check(base_src[1:226], base_dst[1:226])
+
+    # 16B-aligned row-contiguous permute (CopyKernelRowVector).
+    src_perm = make((2, 8, 16, 64)).permute(0, 2, 1, 3)
+    dst_perm = torch.empty((2, 16, 8, 64), dtype=dtype, device=device)
+    check(src_perm, dst_perm)
+
+    # Odd row width with unit inner stride (CopyKernelRowScalar).
+    src_odd = make((4, 3, 19)).permute(1, 0, 2)
+    dst_odd = torch.empty((3, 4, 19), dtype=dtype, device=device)
+    check(src_odd, dst_odd)
+
+    # Unaligned row copy with unit inner stride (CopyKernelRowScalar).
+    raw_in = make((4 * 20 + 1,))
+    raw_out = torch.empty_like(raw_in)
+    src_unaligned_row = torch.as_strided(raw_in, (4, 16), (20, 1), storage_offset=1)
+    dst_unaligned_row = torch.as_strided(raw_out, (4, 16), (20, 1), storage_offset=1)
+    check(src_unaligned_row, dst_unaligned_row)
+
+    # Broadcast outer dim into 16B-aligned rows (CopyKernelRowVector).
+    src_bcast = make((1, 8, 64))
+    dst_bcast = torch.empty((4, 8, 64), dtype=dtype, device=device)
+    check(src_bcast, dst_bcast)
+
+    # >8 non-coalesceable outer dims (legacy metadata fallback kernel).
+    src_9d = make((2, 2, 2, 2, 2, 2, 2, 2, 2)).permute(0, 2, 1, 4, 3, 6, 5, 8, 7)
+    dst_9d = torch.empty((2,) * 9, dtype=dtype, device=device)
+    check(src_9d, dst_9d)
