@@ -9,6 +9,7 @@
 #include "native/cuda/kernel_commons.cuh"
 
 namespace infini::ops {
+
 template <unsigned int block_size, Device::Type kDev, typename TCompute,
           typename TData>
 __global__ void FusedAddRmsNormKernel(TData* input, int64_t stride_input,

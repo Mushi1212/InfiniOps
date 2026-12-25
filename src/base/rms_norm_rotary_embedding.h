@@ -1,12 +1,15 @@
 #ifndef INFINI_OPS_BASE_RMS_NORM_ROTARY_EMBEDDING_H_
 #define INFINI_OPS_BASE_RMS_NORM_ROTARY_EMBEDDING_H_
+
 #include <cassert>
-#include <cstdint>
 #include <optional>
 
+#include "data_type.h"
 #include "operator.h"
 #include "tensor.h"
+
 namespace infini::ops {
+
 class RmsNormRotaryEmbedding : public Operator<RmsNormRotaryEmbedding> {
  public:
   RmsNormRotaryEmbedding(const Tensor input, const Tensor weight, float epsilon,
@@ -37,10 +40,13 @@ class RmsNormRotaryEmbedding : public Operator<RmsNormRotaryEmbedding> {
              cache->dtype() == input.dtype());
     }
   }
+
   virtual void operator()(const Tensor input, const Tensor weight,
                           float epsilon, const std::optional<Tensor> positions,
                           const std::optional<Tensor> cache,
                           Tensor out) const = 0;
 };
+
 }  // namespace infini::ops
+
 #endif

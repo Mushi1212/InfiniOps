@@ -1,8 +1,6 @@
 #ifndef INFINI_OPS_METAX_RMS_NORM_ROTARY_EMBEDDING_KERNEL_H_
 #define INFINI_OPS_METAX_RMS_NORM_ROTARY_EMBEDDING_KERNEL_H_
 
-#include <utility>
-
 #include "native/cuda/metax/caster.cuh"
 #include "native/cuda/metax/runtime_.h"
 #include "native/cuda/ops/rms_norm_rotary_embedding/kernel.h"

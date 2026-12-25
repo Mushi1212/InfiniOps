@@ -1,12 +1,14 @@
 #ifndef INFINI_OPS_BASE_RMS_NORM_MUL_H_
 #define INFINI_OPS_BASE_RMS_NORM_MUL_H_
-#include <cassert>
-#include <cstdint>
-#include <optional>
 
+#include <cassert>
+
+#include "data_type.h"
 #include "operator.h"
 #include "tensor.h"
+
 namespace infini::ops {
+
 class RmsNormMul : public Operator<RmsNormMul> {
  public:
   RmsNormMul(const Tensor input, float epsilon, const Tensor weight,
@@ -25,9 +27,12 @@ class RmsNormMul : public Operator<RmsNormMul> {
     assert(scale.numel() == 1 && scale.device() == input.device() &&
            scale.dtype() == input.dtype());
   }
+
   virtual void operator()(const Tensor input, float epsilon,
                           const Tensor weight, const Tensor scale,
                           Tensor out) const = 0;
 };
+
 }  // namespace infini::ops
+
 #endif
