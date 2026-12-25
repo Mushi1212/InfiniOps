@@ -25,6 +25,7 @@
   "gemm": {"implementations": [0]},
   "i8_gemm": {"implementations": [0]},
   "layer_norm": {"implementations": [0]},
+  "logit_softcap": {"implementations": [0]},
   "mamba_selective_scan": {"implementations": [0]},
   "matmul_weight_nz": {"public_api_only": true},
   "moe_align_block_size": {"implementations": [0]},
