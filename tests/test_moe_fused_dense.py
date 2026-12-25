@@ -218,3 +218,49 @@ def test_grouped_expert_bias(device):
     gate, up = bias1.chunk(2, dim=-1)
     expected = torch.nn.functional.silu(gate) * up + bias2
     torch.testing.assert_close(out, expected[ids.flatten().long()])
+
+
+@pytest.mark.parametrize("active", [0, 1, 3])
+def test_decode_mapped_routes(device, active):
+    if device != "cuda" or not (
+        hasattr(torch.version, "maca") or hasattr(torch.version, "mars")
+    ):
+        pytest.skip("The single-token projection targets MetaX and MARS")
+
+    # Local experts differ from the original IDs. A missing route contributes
+    # zero and two selections of the same expert keep their own weights.
+    ids = torch.tensor([[0, 1, 2, 3]], device=device, dtype=torch.int32)
+    local = torch.tensor([[2, 0, 2, 1]], device=device, dtype=torch.int32)
+    sorted_ids, experts, total = _make_routing(local, 4, 4, device)
+    total.fill_(active * 4)
+    weights = torch.tensor([[0.125, 0.25, 0.5, 0.125]], device=device)
+    x = torch.ones(1, 32, device=device, dtype=torch.float16)
+    w13 = x.new_full((4, 16, 32), 1 / 32)
+    w2 = x.new_full((4, 32, 8), 1 / 8)
+    bias = (
+        torch.arange(4, device=device, dtype=x.dtype)
+        .view(4, 1)
+        .expand(4, 32)
+        .contiguous()
+    )
+    out = torch.empty_like(x)
+    infini.ops.moe_fused_dense(
+        out,
+        x,
+        w13,
+        w2,
+        weights,
+        ids,
+        sorted_ids,
+        experts,
+        total,
+        4,
+        None,
+        bias,
+        "silu",
+        stream=get_stream(device),
+    )
+    values = torch.nn.functional.silu(x) + bias
+    coeff = weights * (local < active)
+    expected = coeff @ values[local.flatten().long()].float()
+    torch.testing.assert_close(out, expected.to(x.dtype))

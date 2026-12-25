@@ -150,58 +150,80 @@ class CudaMoeFusedDense : public MoeFusedDense {
     auto& blas_handle = GetHandle();
     Backend::BlasSetStream(blas_handle, stream);
 
-    Backend::Memset(output_permutation, 0xFF, pairs * sizeof(int));
-
-    Backend::Memset(
-        expert_out, 0,
-        static_cast<std::size_t>(num_tokens_padded) * hidden_size * dtype_size);
-
-    constexpr int kThreads = 256;
-    if (num_experts <= kThreads) {
-      moe_fused_dense_detail::ExpertOffsetsKernel<kThreads>
-          <<<1, kThreads, 0, stream>>>(
-              reinterpret_cast<const int*>(expert_ids.data()),
-              reinterpret_cast<const int*>(num_tokens_post_padded.data()),
-              counts, offsets, num_experts, block_size_i);
+    const auto* experts = reinterpret_cast<const int*>(expert_ids.data());
+    // One aligned block per active expert, including repeated selections.
+    const bool decode = num_tokens == 1 && topk <= num_experts &&
+                        topk <= block_size_i && block_size_i <= 32 &&
+                        hidden_size >= 2 * intermediate_size;
+    if (decode) {
+      DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
+          {static_cast<int64_t>(hidden_states.dtype())},
+          [&](auto type_tag) {
+            using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
+            moe_fused_dense_detail::PrepareDecodeKernel<T>
+                <<<block_size_i, 256, 0, stream>>>(
+                    batch, reinterpret_cast<const T*>(hidden_states.data()),
+                    reinterpret_cast<const T*>(w13.data()),
+                    static_cast<T*>(packed_hidden), static_cast<T*>(gate_up),
+                    reinterpret_cast<const int*>(sorted_token_ids.data()),
+                    experts,
+                    reinterpret_cast<const int*>(num_tokens_post_padded.data()),
+                    output_permutation, offsets, topk, block_size_i,
+                    hidden_size, 2 * intermediate_size, num_experts);
+          },
+          "CudaMoeFusedDense::PrepareDecode");
     } else {
-      Backend::Memset(counts, 0, (num_experts + 1) * sizeof(int));
-      const int max_blocks = (num_tokens_padded - 1) / block_size_i + 1;
-      moe_fused_dense_detail::CountAlignedExpertsKernel<<<
-          (max_blocks + 255) / 256, 256, 0, stream>>>(
-          reinterpret_cast<const int*>(expert_ids.data()),
-          reinterpret_cast<const int*>(num_tokens_post_padded.data()), counts,
-          num_experts, block_size_i);
-      moe_fused_dense_detail::ExclusivePrefixCountsKernel<Backend::kDeviceType>
-          <<<1, 1, 0, stream>>>(counts, offsets, num_experts);
+      Backend::Memset(output_permutation, 0xFF, pairs * sizeof(int));
+
+      Backend::Memset(expert_out, 0,
+                      static_cast<std::size_t>(num_tokens_padded) *
+                          hidden_size * dtype_size);
+
+      constexpr int kThreads = 256;
+      if (num_experts <= kThreads) {
+        moe_fused_dense_detail::ExpertOffsetsKernel<kThreads>
+            <<<1, kThreads, 0, stream>>>(
+                reinterpret_cast<const int*>(expert_ids.data()),
+                reinterpret_cast<const int*>(num_tokens_post_padded.data()),
+                counts, offsets, num_experts, block_size_i);
+      } else {
+        Backend::Memset(counts, 0, (num_experts + 1) * sizeof(int));
+        const int max_blocks = (num_tokens_padded - 1) / block_size_i + 1;
+        moe_fused_dense_detail::CountAlignedExpertsKernel<<<
+            (max_blocks + 255) / 256, 256, 0, stream>>>(
+            reinterpret_cast<const int*>(expert_ids.data()),
+            reinterpret_cast<const int*>(num_tokens_post_padded.data()), counts,
+            num_experts, block_size_i);
+        moe_fused_dense_detail::ExclusivePrefixCountsKernel<
+            Backend::kDeviceType>
+            <<<1, 1, 0, stream>>>(counts, offsets, num_experts);
+      }
+
+      DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
+          {static_cast<int64_t>(hidden_states.dtype())},
+          [&](auto type_tag) {
+            using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
+            moe_fused_dense_detail::PackHiddenAlignedKernel<
+                Backend::kDeviceType, T><<<num_tokens_padded, 256, 0, stream>>>(
+                reinterpret_cast<const T*>(hidden_states.data()),
+                reinterpret_cast<const int*>(sorted_token_ids.data()),
+                output_permutation, reinterpret_cast<T*>(packed_hidden), pairs,
+                topk, hidden_size, num_tokens_padded);
+          },
+          "CudaMoeFusedDense::PackHiddenAligned");
     }
-
-    DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
-        {static_cast<int64_t>(hidden_states.dtype())},
-        [&](auto type_tag) {
-          using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
-          moe_fused_dense_detail::PackHiddenAlignedKernel<Backend::kDeviceType,
-                                                          T>
-              <<<num_tokens_padded, 256, 0, stream>>>(
-                  reinterpret_cast<const T*>(hidden_states.data()),
-                  reinterpret_cast<const int*>(sorted_token_ids.data()),
-                  output_permutation, reinterpret_cast<T*>(packed_hidden),
-                  pairs, topk, hidden_size, num_tokens_padded);
-        },
-        "CudaMoeFusedDense::PackHiddenAligned");
-
-    // Adjacent offsets also give the row counts for the host BLAS loop.
-    std::vector<int> host_offsets(num_experts + 1);
-    Backend::Memcpy(host_offsets.data(), offsets,
-                    (num_experts + 1) * sizeof(int),
+    // Decode only needs the active expert IDs and padded length.
+    std::vector<int> host_metadata((decode ? topk : num_experts) + 1);
+    Backend::Memcpy(host_metadata.data(), offsets,
+                    host_metadata.size() * sizeof(int),
                     Backend::kMemcpyDeviceToHost);
     Backend::DeviceSynchronize();
 
-    const int active_rows = host_offsets.back();
+    const int active_rows = host_metadata.back();
     const int blocks = active_rows / block_size_i;
     const auto dtype = hidden_states.dtype() == DataType::kFloat16
                            ? Backend::R_16F
                            : Backend::R_16BF;
-    const auto* experts = reinterpret_cast<const int*>(expert_ids.data());
     auto project = [&](const Tensor& weight, const void* input, void* out,
                        int n, int k, const std::optional<Tensor>& bias) {
       if (!blocks) return;
@@ -222,10 +244,14 @@ class CudaMoeFusedDense : public MoeFusedDense {
       // Keep long expert runs intact. Splitting them into small GEMMs
       // would repeatedly load the same weights during prefill.
       if (pairs > num_experts || blocks < 2 || k < n) {
-        for (int e = 0; e < num_experts; ++e) {
-          const int m = host_offsets[e + 1] - host_offsets[e];
+        for (int i = 0; i < (decode ? blocks : num_experts); ++i) {
+          const int e = decode ? host_metadata[i] : i;
+          const int m =
+              decode ? block_size_i : host_metadata[i + 1] - host_metadata[i];
           if (!m) continue;
-          const size_t off = static_cast<size_t>(host_offsets[e]) * dtype_size;
+          const size_t off = static_cast<size_t>(decode ? i * block_size_i
+                                                        : host_metadata[i]) *
+                             dtype_size;
           const auto status = Backend::BlasGemmStridedBatchedEx(
               blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N, n, m, k,
               &alpha,
@@ -238,11 +264,13 @@ class CudaMoeFusedDense : public MoeFusedDense {
         }
         return;
       }
-      moe_fused_dense_detail::
-          PrepareProjectionKernel<<<(blocks + 255) / 256, 256, 0, stream>>>(
-              batch, experts, reinterpret_cast<const uint8_t*>(weight.data()),
-              static_cast<const uint8_t*>(input), static_cast<uint8_t*>(out),
-              blocks, block_size_i, n, k, num_experts, dtype_size);
+      if (!decode) {
+        moe_fused_dense_detail::
+            PrepareProjectionKernel<<<(blocks + 255) / 256, 256, 0, stream>>>(
+                batch, experts, reinterpret_cast<const uint8_t*>(weight.data()),
+                static_cast<const uint8_t*>(input), static_cast<uint8_t*>(out),
+                blocks, block_size_i, n, k, num_experts, dtype_size);
+      }
       const auto status = Backend::BlasGemmBatchedEx(
           blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N, n, block_size_i,
           k, &alpha, batch.weights, dtype, k, batch.inputs, dtype, k, &beta,

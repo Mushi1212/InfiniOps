@@ -95,6 +95,41 @@ __global__ void PrepareProjectionKernel(Projection batch, const int* experts,
   batch.outputs[i] = outputs + offset * n;
 }
 
+// All routes of one token share the same input. Build one BLAS tile and
+// route duplicate selections to its expert's first output row. The sorted
+// list, not the original IDs, determines which pairs survived expert mapping.
+template <typename T>
+__global__ void PrepareDecodeKernel(Projection batch, const T* hidden,
+                                    const T* weights, T* packed, T* gate_up,
+                                    const int* sorted, const int* experts,
+                                    const int* total, int* permutation,
+                                    int* active, int topk, int rows, int h,
+                                    int n, int num_experts) {
+  const int i = threadIdx.x;
+  const int row = blockIdx.x;
+  for (int col = i; col < h; col += blockDim.x)
+    packed[row * h + col] = hidden[col];
+  if (row != 0) return;
+
+  const int blocks = *total >= 0 && *total <= rows * topk ? *total / rows : 0;
+  if (i == 0) active[topk] = blocks * rows;
+  if (i < topk) permutation[i] = -1;
+  __syncthreads();
+  if (i < blocks) {
+    const int e = experts[i] >= 0 && experts[i] < num_experts ? experts[i] : 0;
+    active[i] = e;
+    batch.weights[i] = weights + static_cast<size_t>(e) * n * h;
+    batch.inputs[i] = packed;
+    batch.outputs[i] = gate_up + static_cast<size_t>(i) * rows * n;
+  }
+  for (int pos = i; pos < blocks * rows; pos += blockDim.x) {
+    const int pair = sorted[pos];
+    if (pair >= 0 && pair < topk && experts[pos / rows] >= 0 &&
+        experts[pos / rows] < num_experts)
+      permutation[pair] = (pos / rows) * rows;
+  }
+}
+
 // Gathers hidden states into a packed, expert-bucketed buffer. Each output
 // row `row` maps to `pair = sorted_token_ids[row]`, and its hidden state is
 // copied from the source token `pair / topk`. Rows pointing past the valid
