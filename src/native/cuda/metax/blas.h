@@ -41,6 +41,10 @@ struct Blas<Device::Type::kMetax> : public Runtime<Device::Type::kMetax> {
 
   static constexpr auto BlasDestroy = mcblasDestroy;
 
+  static constexpr auto BlasGemmBatchedEx = [](auto&&... args) {
+    return mcblasGemmBatchedEx(std::forward<decltype(args)>(args)...);
+  };
+
   static constexpr auto BlasGemmStridedBatchedEx = [](auto&&... args) {
     return mcblasGemmStridedBatchedEx(std::forward<decltype(args)>(args)...);
   };

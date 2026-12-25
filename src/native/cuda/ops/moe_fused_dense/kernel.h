@@ -16,18 +16,7 @@
 
 namespace infini::ops {
 
-// MoE fused-dense reference for CUDA-like backends without a
-// grouped GEMM (e.g. Metax): sorted tokens are packed into
-// per-expert contiguous buckets, one GEMM runs per expert, SwiGLU
-// + the down-projection run, and the weighted results are
-// scattered back to the original tokens.
-//
-// The `Backend` type must expose the CUDA-like runtime members
-// (`Stream`, `Malloc`, `Free`, `Memcpy`, `Memset`,
-// `DeviceSynchronize`, `kMemcpyDeviceToHost`) and the BLAS
-// members used here (`BlasHandle`, `BlasCreate`, `BlasSetStream`,
-// `BlasGemmStridedBatchedEx`, `BLAS_OP_T`, `BLAS_OP_N`, `R_16F`,
-// `R_16BF`, `BLAS_COMPUTE_32F`, `BLAS_GEMM_DEFAULT`).
+// Grouped expert projections for CUDA-like backends with pointer-batched BLAS.
 template <typename Backend>
 class CudaMoeFusedDense : public MoeFusedDense {
  public:
@@ -81,8 +70,9 @@ class CudaMoeFusedDense : public MoeFusedDense {
     const std::size_t max_num_tokens_padded = metadata_[6].numel();
     const std::size_t pairs = num_tokens * topk;
     std::size_t bytes = 0;
-    bytes += AlignUp((num_experts() + 1) * sizeof(int));
-    bytes += AlignUp((num_experts() + 1) * sizeof(int));
+    bytes += 2 * AlignUp((metadata_[2].size(0) + 1) * sizeof(int));
+    bytes += 3 * AlignUp((max_num_tokens_padded / block_size_) * sizeof(void*));
+
     bytes += AlignUp(pairs * sizeof(int));
     bytes += AlignUp(max_num_tokens_padded * hidden_size * dtype_size);
     bytes +=
@@ -111,8 +101,7 @@ class CudaMoeFusedDense : public MoeFusedDense {
     const int intermediate_size = static_cast<int>(w2.size(2));
     const int topk = static_cast<int>(ids.size(1));
     const int num_tokens_padded = static_cast<int>(sorted_token_ids.numel());
-    const int max_num_tokens_padded =
-        static_cast<int>(sorted_token_ids.numel());
+
     const int pairs = num_tokens * topk;
     const int block_size_i = static_cast<int>(block_size);
     const std::size_t dtype_size = kDataTypeToSize.at(hidden_states.dtype());
@@ -134,8 +123,12 @@ class CudaMoeFusedDense : public MoeFusedDense {
       self->workspace_size_in_bytes_ = workspace_size_in_bytes();
     }
 
-    // Workspace layout: counts, offsets, permutation, then data buffers.
     std::uint8_t* ptr = reinterpret_cast<std::uint8_t*>(workspace_ptr);
+    const int capacity = num_tokens_padded / block_size_i;
+
+    moe_fused_dense_detail::Projection batch{
+        Advance<const void*>(ptr, capacity),
+        Advance<const void*>(ptr, capacity), Advance<void*>(ptr, capacity)};
     int* counts = Advance<int>(ptr, num_experts + 1);
     int* offsets = Advance<int>(ptr, num_experts + 1);
     int* output_permutation = Advance<int>(ptr, pairs);
@@ -156,9 +149,6 @@ class CudaMoeFusedDense : public MoeFusedDense {
         (activation == "gelu_pytorch_tanh" || activation == "geglu");
     auto& blas_handle = GetHandle();
     Backend::BlasSetStream(blas_handle, stream);
-
-    const bool has_bias1 = bias1.has_value();
-    const bool has_bias2 = bias2.has_value();
 
     Backend::Memset(output_permutation, 0xFF, pairs * sizeof(int));
 
@@ -206,62 +196,68 @@ class CudaMoeFusedDense : public MoeFusedDense {
                     Backend::kMemcpyDeviceToHost);
     Backend::DeviceSynchronize();
 
-    const auto blas_dtype = (hidden_states.dtype() == DataType::kFloat16)
-                                ? Backend::R_16F
-                                : Backend::R_16BF;
-
-    // Bias rows are written into the packed buffers before each GEMM
-    // so rows the GEMM never touches still receive the bias.
-    if (has_bias1 || has_bias2) {
-      DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
-          {static_cast<int64_t>(hidden_states.dtype())},
-          [&](auto type_tag) {
-            using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
-            moe_fused_dense_detail::FillPrefillBiasKernel<
-                Backend::kDeviceType, T><<<num_experts, 256, 0, stream>>>(
-                has_bias1 ? reinterpret_cast<T*>(gate_up) : nullptr,
-                has_bias2 ? reinterpret_cast<T*>(expert_out) : nullptr,
-                has_bias1 ? reinterpret_cast<const T*>(bias1->data()) : nullptr,
-                has_bias2 ? reinterpret_cast<const T*>(bias2->data()) : nullptr,
-                counts, offsets, intermediate_size, hidden_size);
-          },
-          "CudaMoeFusedDense::FillBias");
-    }
-
-    // GEMM1: gate_up (m x 2*I) = w13^T (2*I x H) @ packed_hidden^T.
-    // w13 is col-major, dimensions (H, 2*I) -> OP_T with lda = H.
-    {
-      const float alpha = 1.0f;
-      const float beta = 0.0f;
-      for (int e = 0; e < num_experts; ++e) {
-        const int m = host_offsets[e + 1] - host_offsets[e];
-        if (m <= 0) {
-          continue;
-        }
-        const int off = host_offsets[e];
-        Backend::BlasGemmStridedBatchedEx(
-            blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N,
-            intermediate_size * 2, m, hidden_size, &alpha,
-            reinterpret_cast<const std::uint8_t*>(w13.data()) +
-                static_cast<std::size_t>(e) * intermediate_size * 2 *
-                    hidden_size * dtype_size,
-            blas_dtype, hidden_size, 0,
-            reinterpret_cast<const std::uint8_t*>(packed_hidden) +
-                static_cast<std::size_t>(off) * hidden_size * dtype_size,
-            blas_dtype, hidden_size, 0, &beta,
-            reinterpret_cast<std::uint8_t*>(gate_up) +
-                static_cast<std::size_t>(off) * intermediate_size * 2 *
-                    dtype_size,
-            blas_dtype, intermediate_size * 2, 0, /*batch_count=*/1,
-            Backend::BLAS_COMPUTE_32F, Backend::BLAS_GEMM_DEFAULT);
+    const int active_rows = host_offsets.back();
+    const int blocks = active_rows / block_size_i;
+    const auto dtype = hidden_states.dtype() == DataType::kFloat16
+                           ? Backend::R_16F
+                           : Backend::R_16BF;
+    const auto* experts = reinterpret_cast<const int*>(expert_ids.data());
+    auto project = [&](const Tensor& weight, const void* input, void* out,
+                       int n, int k, const std::optional<Tensor>& bias) {
+      if (!blocks) return;
+      if (bias) {
+        DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
+            {static_cast<int64_t>(hidden_states.dtype())},
+            [&](auto type_tag) {
+              using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
+              moe_fused_dense_detail::FillBiasKernel<T>
+                  <<<blocks, 256, 0, stream>>>(
+                      static_cast<T*>(out),
+                      reinterpret_cast<const T*>(bias->data()), experts,
+                      block_size_i, n, num_experts);
+            },
+            "CudaMoeFusedDense::FillBias");
       }
-    }
+      const float alpha = 1.0f, beta = bias ? 1.0f : 0.0f;
+      // Keep long expert runs intact. Splitting them into small GEMMs
+      // would repeatedly load the same weights during prefill.
+      if (pairs > num_experts || blocks < 2 || k < n) {
+        for (int e = 0; e < num_experts; ++e) {
+          const int m = host_offsets[e + 1] - host_offsets[e];
+          if (!m) continue;
+          const size_t off = static_cast<size_t>(host_offsets[e]) * dtype_size;
+          const auto status = Backend::BlasGemmStridedBatchedEx(
+              blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N, n, m, k,
+              &alpha,
+              reinterpret_cast<const uint8_t*>(weight.data()) +
+                  static_cast<size_t>(e) * n * k * dtype_size,
+              dtype, k, 0, static_cast<const uint8_t*>(input) + off * k, dtype,
+              k, 0, &beta, static_cast<uint8_t*>(out) + off * n, dtype, n, 0, 1,
+              Backend::BLAS_COMPUTE_32F, Backend::BLAS_GEMM_DEFAULT);
+          moe_detail::Require(status == 0);
+        }
+        return;
+      }
+      moe_fused_dense_detail::
+          PrepareProjectionKernel<<<(blocks + 255) / 256, 256, 0, stream>>>(
+              batch, experts, reinterpret_cast<const uint8_t*>(weight.data()),
+              static_cast<const uint8_t*>(input), static_cast<uint8_t*>(out),
+              blocks, block_size_i, n, k, num_experts, dtype_size);
+      const auto status = Backend::BlasGemmBatchedEx(
+          blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N, n, block_size_i,
+          k, &alpha, batch.weights, dtype, k, batch.inputs, dtype, k, &beta,
+          batch.outputs, dtype, n, blocks, Backend::BLAS_COMPUTE_32F,
+          Backend::BLAS_GEMM_DEFAULT);
+      moe_detail::Require(status == 0);
+    };
+    project(w13, packed_hidden, gate_up, 2 * intermediate_size, hidden_size,
+            bias1);
 
     DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
         {static_cast<int64_t>(hidden_states.dtype())},
         [&](auto type_tag) {
           using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
-          const int active_rows = host_offsets.back();
+
           if (active_rows == 0) return;
           const int grid = (active_rows * intermediate_size - 1) / 256 + 1;
           if (use_geglu) {
@@ -278,33 +274,7 @@ class CudaMoeFusedDense : public MoeFusedDense {
         },
         "CudaMoeFusedDense::Activation");
 
-    // GEMM2: expert_out (m x H) = w2^T (H x I) @ activated^T.
-    // w2 is col-major, dimensions (I, H) -> OP_T with lda = I.
-    {
-      const float alpha = 1.0f;
-      const float beta = 0.0f;
-      for (int e = 0; e < num_experts; ++e) {
-        const int m = host_offsets[e + 1] - host_offsets[e];
-        if (m <= 0) {
-          continue;
-        }
-        const int off = host_offsets[e];
-        Backend::BlasGemmStridedBatchedEx(
-            blas_handle, Backend::BLAS_OP_T, Backend::BLAS_OP_N, hidden_size, m,
-            intermediate_size, &alpha,
-            reinterpret_cast<const std::uint8_t*>(w2.data()) +
-                static_cast<std::size_t>(e) * hidden_size * intermediate_size *
-                    dtype_size,
-            blas_dtype, intermediate_size, 0,
-            reinterpret_cast<const std::uint8_t*>(activated) +
-                static_cast<std::size_t>(off) * intermediate_size * dtype_size,
-            blas_dtype, intermediate_size, 0, &beta,
-            reinterpret_cast<std::uint8_t*>(expert_out) +
-                static_cast<std::size_t>(off) * hidden_size * dtype_size,
-            blas_dtype, hidden_size, 0, /*batch_count=*/1,
-            Backend::BLAS_COMPUTE_32F, Backend::BLAS_GEMM_DEFAULT);
-      }
-    }
+    project(w2, activated, expert_out, hidden_size, intermediate_size, bias2);
 
     DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
         {static_cast<int64_t>(hidden_states.dtype())},
@@ -349,10 +319,6 @@ class CudaMoeFusedDense : public MoeFusedDense {
   }
 
  private:
-  std::size_t num_experts() const {
-    return MoeFusedDense::metadata_[2].size(0);
-  }
-
   // Fallback scratch for dispatch paths that provide no workspace. The
   // device memory outlives every asynchronous launch of this instance.
   mutable CudaDeviceBuffer<Backend> fallback_;

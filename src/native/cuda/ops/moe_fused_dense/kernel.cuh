@@ -72,6 +72,29 @@ __global__ void CountAlignedExpertsKernel(const int* expert_ids,
   }
 }
 
+// Split each expert group into equal-sized blocks so both projections can
+// use pointer-batched GEMM even when the number of routes varies by expert.
+struct Projection {
+  const void** weights;
+  const void** inputs;
+  void** outputs;
+};
+
+__global__ void PrepareProjectionKernel(Projection batch, const int* experts,
+                                        const uint8_t* weights,
+                                        const uint8_t* inputs, uint8_t* outputs,
+                                        int blocks, int rows, int n, int k,
+                                        int num_experts, int element_size) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= blocks) return;
+  const int e = experts[i];
+  const size_t expert = e >= 0 && e < num_experts ? e : 0;
+  const size_t offset = static_cast<size_t>(i) * rows * element_size;
+  batch.weights[i] = weights + expert * n * k * element_size;
+  batch.inputs[i] = inputs + offset * k;
+  batch.outputs[i] = outputs + offset * n;
+}
+
 // Gathers hidden states into a packed, expert-bucketed buffer. Each output
 // row `row` maps to `pair = sorted_token_ids[row]`, and its hidden state is
 // copied from the source token `pair / topk`. Rows pointing past the valid
@@ -106,31 +129,16 @@ __global__ void PackHiddenAlignedKernel(const T* hidden,
   }
 }
 
-// Fills the packed gate_up / expert_out rows routed to `expert` with the
-// per-expert bias rows, so GEMM with beta=1 incorporates the bias.
-template <Device::Type kDev, typename T>
-__global__ void FillPrefillBiasKernel(T* gate_up, T* expert_out, const T* bias1,
-                                      const T* bias2, const int* counts,
-                                      const int* offsets, int intermediate_size,
-                                      int hidden_size) {
-  const int expert = blockIdx.x;
-  const int rows = counts[expert];
-  const int offset = offsets[expert];
-  const int gate_columns = intermediate_size * 2;
-  if (bias1) {
-    for (size_t i = threadIdx.x; i < static_cast<size_t>(rows) * gate_columns;
-         i += blockDim.x) {
-      gate_up[static_cast<size_t>(offset) * gate_columns + i] =
-          bias1[static_cast<size_t>(expert) * gate_columns + i % gate_columns];
-    }
-  }
-  if (bias2) {
-    for (size_t i = threadIdx.x; i < static_cast<size_t>(rows) * hidden_size;
-         i += blockDim.x) {
-      expert_out[static_cast<size_t>(offset) * hidden_size + i] =
-          bias2[static_cast<size_t>(expert) * hidden_size + i % hidden_size];
-    }
-  }
+// Initialize each aligned block for GEMM with beta=1.
+template <typename T>
+__global__ void FillBiasKernel(T* output, const T* bias, const int* experts,
+                               int rows, int cols, int num_experts) {
+  int expert = experts[blockIdx.x];
+  if (expert < 0 || expert >= num_experts) return;
+  for (size_t i = threadIdx.x; i < static_cast<size_t>(rows) * cols;
+       i += blockDim.x)
+    output[static_cast<size_t>(blockIdx.x) * rows * cols + i] =
+        bias[static_cast<size_t>(expert) * cols + i % cols];
 }
 
 // SwiGLU activation: out = up * silu(gate), where silu(x) = x / (1 + exp(-x)).

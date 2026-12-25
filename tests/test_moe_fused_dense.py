@@ -181,3 +181,40 @@ def test_single_token_geglu(device, dtype, hidden, mid):
         ref += weights[0, i] * (act.float() @ w2[e].float().T).to(dtype).float()
 
     torch.testing.assert_close(out, ref.to(dtype), rtol=0.02, atol=0.002)
+
+
+def test_grouped_expert_bias(device):
+    if device != "cuda" or not (
+        hasattr(torch.version, "maca") or hasattr(torch.version, "mars")
+    ):
+        pytest.skip("Pointer-batched expert projections target MetaX and MARS")
+
+    # Expert 2 spans two blocks, expert 1 is empty and expert 0 has one row.
+    ids = torch.tensor([[2], [2], [0], [2], [2], [2]], device=device, dtype=torch.int32)
+    weights = torch.ones_like(ids, dtype=torch.float32)
+    routes = _make_routing(ids, 3, 4, device)
+    x = torch.zeros(6, 8, device=device, dtype=torch.float16)
+    w13 = x.new_zeros(3, 16, 8)
+    w2 = torch.eye(8, device=device, dtype=x.dtype).repeat(3, 1, 1)
+    bias1 = x.new_ones(3, 16)
+    bias1[2, 8:] = 2
+    bias2 = x.new_zeros(3, 8)
+    bias2[0] = 3
+    out = torch.empty_like(x)
+    infini.ops.moe_fused_dense(
+        out,
+        x,
+        w13,
+        w2,
+        weights,
+        ids,
+        *routes,
+        4,
+        bias1,
+        bias2,
+        "silu",
+        stream=get_stream(device),
+    )
+    gate, up = bias1.chunk(2, dim=-1)
+    expected = torch.nn.functional.silu(gate) * up + bias2
+    torch.testing.assert_close(out, expected[ids.flatten().long()])
