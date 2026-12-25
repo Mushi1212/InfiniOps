@@ -42,6 +42,7 @@
   "reshape_and_cache_flash": {"implementations": [0]},
   "rms_norm": {"implementations": [0]},
   "rms_norm_add_mul": {"implementations": [0]},
+  "rms_norm_mul": {"implementations": [0]},
   "rms_norm_rotary_embedding": {"implementations": [0]},
   "rotary_embedding": {"implementations": [0]},
   "row_l2_normalize": {"implementations": [0]},
