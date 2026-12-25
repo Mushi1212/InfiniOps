@@ -4,10 +4,9 @@ import textwrap
 
 import infini.ops
 import pytest
+
 import torch
-
 from tests.utils import get_stream
-
 
 if not hasattr(infini.ops, "MoeAlignBlockSize"):
     pytest.skip(
@@ -212,6 +211,7 @@ def test_moe_align_block_size_descriptor_rejects_changed_metadata(
             "assertions_enabled_probe",
         ],
         capture_output=True,
+        check=False,
         text=True,
     )
 
@@ -221,6 +221,7 @@ def test_moe_align_block_size_descriptor_rejects_changed_metadata(
     result = subprocess.run(
         [sys.executable, "-c", _DESCRIPTOR_REUSE_SCRIPT, metadata_change],
         capture_output=True,
+        check=False,
         text=True,
     )
 
@@ -451,3 +452,24 @@ _DESCRIPTOR_REUSE_SCRIPT = textwrap.dedent(
     torch.cuda.synchronize()
     """
 )
+
+
+@pytest.mark.parametrize("tokens", [127, 128, 129, 1875])
+def test_stable_prefill_routes(device, implementation_index, tokens):
+    if device != "cuda":
+        pytest.skip("CUDA-family routing kernels only")
+
+    ids = torch.randint(
+        -1,
+        129,
+        (tokens, 8),
+        generator=torch.Generator().manual_seed(35),
+        dtype=torch.int32,
+    )
+    ids[:, :2] = 3
+    ids = ids.to(device)
+    outputs = _make_outputs(ids, 128, 16)
+    _moe_align_block_size(
+        ids, None, 128, 16, *outputs, implementation_index=implementation_index
+    )
+    _assert_matches_reference(ids, None, 128, 16, *outputs)

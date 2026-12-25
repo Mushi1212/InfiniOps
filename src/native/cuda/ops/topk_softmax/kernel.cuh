@@ -129,39 +129,55 @@ __global__ void TopkSoftmaxKernel(const Input* __restrict__ gating_output,
   }
   const float row_sum = BlockSum<kBlockSize>(thread_sum);
 
+  // When each lane owns at most one expert, keep its candidate in a
+  // register and retire winners without rereading earlier ranks.
+  const bool single = num_experts <= static_cast<int32_t>(kBlockSize);
+  int32_t candidate = static_cast<int32_t>(threadIdx.x);
+  float candidate_score = -FLT_MAX;
+  if (single && candidate < num_experts) {
+    float score =
+        expf(Score<kDevice>(gating_output[input_offset + candidate], softcap) -
+             row_max) /
+        row_sum;
+    if (!isfinite(score)) score = 0.0f;
+    candidate_score = score + (bias ? bias[candidate] : 0.0f);
+  } else {
+    candidate = -1;
+  }
   float selected_sum = 0.0f;
   for (int32_t rank = 0; rank < topk; ++rank) {
-    float thread_best = -FLT_MAX;
-    int32_t thread_index = -1;
+    float thread_best = candidate_score;
+    int32_t thread_index = candidate;
+    if (!single) {
+      for (int32_t expert = static_cast<int32_t>(threadIdx.x);
+           expert < num_experts; expert += kBlockSize) {
+        bool selected = false;
+        for (int32_t prior_rank = 0; prior_rank < rank; ++prior_rank) {
+          if (static_cast<int64_t>(topk_indices[output_offset + prior_rank]) ==
+              expert) {
+            selected = true;
+            break;
+          }
+        }
+        if (selected) {
+          continue;
+        }
 
-    for (int32_t expert = static_cast<int32_t>(threadIdx.x);
-         expert < num_experts; expert += kBlockSize) {
-      bool selected = false;
-      for (int32_t prior_rank = 0; prior_rank < rank; ++prior_rank) {
-        if (static_cast<int64_t>(topk_indices[output_offset + prior_rank]) ==
-            expert) {
-          selected = true;
-          break;
+        const float value =
+            Score<kDevice>(gating_output[input_offset + expert], softcap);
+        float score = expf(value - row_max) / row_sum;
+        if (!isfinite(score)) {
+          score = 0.0f;
+        }
+        const float selection_score = score + (bias ? bias[expert] : 0.0f);
+        if (IsBetter(selection_score, expert, thread_best, thread_index)) {
+          thread_best = selection_score;
+          thread_index = expert;
         }
       }
-      if (selected) {
-        continue;
-      }
-
-      const float value =
-          Score<kDevice>(gating_output[input_offset + expert], softcap);
-      float score = expf(value - row_max) / row_sum;
-      if (!isfinite(score)) {
-        score = 0.0f;
-      }
-      const float selection_score = score + (bias ? bias[expert] : 0.0f);
-      if (IsBetter(selection_score, expert, thread_best, thread_index)) {
-        thread_best = selection_score;
-        thread_index = expert;
-      }
     }
-
     BlockBest<kBlockSize>(thread_best, thread_index);
+    if (single && candidate == thread_index) candidate = -1;
     if (threadIdx.x == 0) {
       const float value =
           Score<kDevice>(gating_output[input_offset + thread_index], softcap);

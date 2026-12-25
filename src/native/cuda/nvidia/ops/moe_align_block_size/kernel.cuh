@@ -27,7 +27,7 @@ __global__ void MoeAlignBlockSizeKernel(
     int32_t* __restrict__ sorted_token_ids, int32_t* __restrict__ experts_ids,
     int32_t* __restrict__ num_tokens_post_pad, size_t numel,
     int32_t num_experts, int32_t block_size, size_t sorted_token_ids_size,
-    size_t experts_ids_size, int32_t map_size) {
+    size_t experts_ids_size, int32_t map_size, bool layout_only = false) {
   extern __shared__ int32_t expert_offsets[];
 
   for (size_t i = threadIdx.x; i < sorted_token_ids_size; i += blockDim.x) {
@@ -68,6 +68,8 @@ __global__ void MoeAlignBlockSizeKernel(
     *num_tokens_post_pad = token_offset;
   }
   __syncthreads();
+
+  if (layout_only) return;
 
   if (threadIdx.x == 0) {
     for (size_t i = 0; i < numel; ++i) {

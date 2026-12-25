@@ -152,6 +152,8 @@ class CudaMoeFusedDense : public MoeFusedDense {
         AdvanceBytes(ptr, static_cast<std::size_t>(num_tokens_padded) *
                               hidden_size * dtype_size);
 
+    const bool use_geglu =
+        (activation == "gelu_pytorch_tanh" || activation == "geglu");
     auto& blas_handle = GetHandle();
     Backend::BlasSetStream(blas_handle, stream);
 
@@ -159,25 +161,29 @@ class CudaMoeFusedDense : public MoeFusedDense {
     const bool has_bias2 = bias2.has_value();
 
     Backend::Memset(output_permutation, 0xFF, pairs * sizeof(int));
-    Backend::Memset(counts, 0, (num_experts + 1) * sizeof(int));
+
     Backend::Memset(
         expert_out, 0,
         static_cast<std::size_t>(num_tokens_padded) * hidden_size * dtype_size);
 
-    // Read num_tokens_post_padded on the host before launching the
-    // counting / packing kernels.
-    int num_tokens_post_padded_host = 0;
-    Backend::Memcpy(&num_tokens_post_padded_host, num_tokens_post_padded.data(),
-                    sizeof(int), Backend::kMemcpyDeviceToHost);
-    int num_blocks_aligned =
-        (num_tokens_post_padded_host + block_size_i - 1) / block_size_i;
-
-    moe_fused_dense_detail::CountAlignedExpertsKernel<<<
-        (num_blocks_aligned + 255) / 256, 256, 0, stream>>>(
-        reinterpret_cast<const int*>(expert_ids.data()),
-        num_tokens_post_padded_host, counts, num_experts, block_size_i);
-    moe_fused_dense_detail::ExclusivePrefixCountsKernel<Backend::kDeviceType>
-        <<<1, 1, 0, stream>>>(counts, offsets, num_experts);
+    constexpr int kThreads = 256;
+    if (num_experts <= kThreads) {
+      moe_fused_dense_detail::ExpertOffsetsKernel<kThreads>
+          <<<1, kThreads, 0, stream>>>(
+              reinterpret_cast<const int*>(expert_ids.data()),
+              reinterpret_cast<const int*>(num_tokens_post_padded.data()),
+              counts, offsets, num_experts, block_size_i);
+    } else {
+      Backend::Memset(counts, 0, (num_experts + 1) * sizeof(int));
+      const int max_blocks = (num_tokens_padded - 1) / block_size_i + 1;
+      moe_fused_dense_detail::CountAlignedExpertsKernel<<<
+          (max_blocks + 255) / 256, 256, 0, stream>>>(
+          reinterpret_cast<const int*>(expert_ids.data()),
+          reinterpret_cast<const int*>(num_tokens_post_padded.data()), counts,
+          num_experts, block_size_i);
+      moe_fused_dense_detail::ExclusivePrefixCountsKernel<Backend::kDeviceType>
+          <<<1, 1, 0, stream>>>(counts, offsets, num_experts);
+    }
 
     DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
         {static_cast<int64_t>(hidden_states.dtype())},
@@ -193,13 +199,8 @@ class CudaMoeFusedDense : public MoeFusedDense {
         },
         "CudaMoeFusedDense::PackHiddenAligned");
 
-    // Per-expert GEMMs launch from the host, so copy counts/offsets
-    // back and wait for the counting / packing kernels as well as the
-    // D2H copies.
-    std::vector<int> host_counts(num_experts + 1);
+    // Adjacent offsets also give the row counts for the host BLAS loop.
     std::vector<int> host_offsets(num_experts + 1);
-    Backend::Memcpy(host_counts.data(), counts, (num_experts + 1) * sizeof(int),
-                    Backend::kMemcpyDeviceToHost);
     Backend::Memcpy(host_offsets.data(), offsets,
                     (num_experts + 1) * sizeof(int),
                     Backend::kMemcpyDeviceToHost);
@@ -222,8 +223,7 @@ class CudaMoeFusedDense : public MoeFusedDense {
                 has_bias2 ? reinterpret_cast<T*>(expert_out) : nullptr,
                 has_bias1 ? reinterpret_cast<const T*>(bias1->data()) : nullptr,
                 has_bias2 ? reinterpret_cast<const T*>(bias2->data()) : nullptr,
-                host_counts.data(), host_offsets.data(), intermediate_size,
-                hidden_size);
+                counts, offsets, intermediate_size, hidden_size);
           },
           "CudaMoeFusedDense::FillBias");
     }
@@ -234,7 +234,7 @@ class CudaMoeFusedDense : public MoeFusedDense {
       const float alpha = 1.0f;
       const float beta = 0.0f;
       for (int e = 0; e < num_experts; ++e) {
-        const int m = host_counts[e];
+        const int m = host_offsets[e + 1] - host_offsets[e];
         if (m <= 0) {
           continue;
         }
@@ -257,25 +257,23 @@ class CudaMoeFusedDense : public MoeFusedDense {
       }
     }
 
-    const bool use_geglu =
-        (activation == "gelu_pytorch_tanh" || activation == "geglu");
     DispatchFunc<List<DataType::kFloat16, DataType::kBFloat16>>(
         {static_cast<int64_t>(hidden_states.dtype())},
         [&](auto type_tag) {
           using T = TypeMapType<Backend::kDeviceType, ListGet<0>(type_tag)>;
-          const int grid = num_tokens_padded * intermediate_size / 256 + 1;
+          const int active_rows = host_offsets.back();
+          if (active_rows == 0) return;
+          const int grid = (active_rows * intermediate_size - 1) / 256 + 1;
           if (use_geglu) {
             moe_fused_dense_detail::GegluTanhKernel<Backend::kDeviceType, T>
                 <<<grid, 256, 0, stream>>>(reinterpret_cast<const T*>(gate_up),
                                            reinterpret_cast<T*>(activated),
-                                           num_tokens_padded,
-                                           intermediate_size);
+                                           active_rows, intermediate_size);
           } else {
             moe_fused_dense_detail::SwigluKernel<Backend::kDeviceType, T>
                 <<<grid, 256, 0, stream>>>(reinterpret_cast<const T*>(gate_up),
                                            reinterpret_cast<T*>(activated),
-                                           num_tokens_padded,
-                                           intermediate_size);
+                                           active_rows, intermediate_size);
           }
         },
         "CudaMoeFusedDense::Activation");
@@ -286,7 +284,7 @@ class CudaMoeFusedDense : public MoeFusedDense {
       const float alpha = 1.0f;
       const float beta = 0.0f;
       for (int e = 0; e < num_experts; ++e) {
-        const int m = host_counts[e];
+        const int m = host_offsets[e + 1] - host_offsets[e];
         if (m <= 0) {
           continue;
         }

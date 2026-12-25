@@ -2,11 +2,40 @@
 #define INFINI_OPS_CUDA_MOE_FUSED_DENSE_KERNEL_CUH_
 
 #include <cmath>
+#include <cub/block/block_scan.cuh>
 
 #include "native/cuda/kernel_commons.cuh"
 
 namespace infini::ops {
 namespace moe_fused_dense_detail {
+
+// For small expert sets, produce counts and offsets in a single block.
+// The padded length is device-resident, including for empty local shards.
+template <int kThreads>
+__global__ void ExpertOffsetsKernel(const int* experts, const int* total,
+                                    int* counts, int* offsets, int num_experts,
+                                    int block_size) {
+  using Scan = cub::BlockScan<int, kThreads>;
+  __shared__ typename Scan::TempStorage storage;
+  __shared__ int rows[kThreads];
+  const int tid = threadIdx.x;
+  rows[tid] = 0;
+  __syncthreads();
+  const int blocks = *total / block_size;
+  for (int i = tid; i < blocks; i += kThreads) {
+    const int expert = experts[i];
+    if (expert >= 0 && expert < num_experts)
+      atomicAdd(rows + expert, block_size);
+  }
+  __syncthreads();
+  int offset, sum;
+  Scan(storage).ExclusiveSum(rows[tid], offset, sum);
+  if (tid < num_experts) {
+    counts[tid] = rows[tid];
+    offsets[tid] = offset;
+  }
+  if (tid == 0) offsets[num_experts] = sum;
+}
 
 // Computes the inclusive prefix sum of `counts[0..num_experts-1]`,
 // storing the exclusive prefix in `offsets[0..num_experts-1]` and the
@@ -26,14 +55,14 @@ __global__ void ExclusivePrefixCountsKernel(const int* counts, int* offsets,
 
 // For each aligned block of `block_size` tokens, atomically adds `block_size`
 // to the count of the expert that owns the block. Rows whose expert id is
-// out of range (padding rows) are skipped. `num_tokens_post_padded` is read
-// on the host before launch.
+// out of range (padding rows) are skipped. `num_tokens_post_padded` stays on
+// the device.
 __global__ void CountAlignedExpertsKernel(const int* expert_ids,
-                                          int num_tokens_post_padded,
+                                          const int* num_tokens_post_padded,
                                           int* counts, int num_experts,
                                           int block_size) {
   int block = blockIdx.x * blockDim.x + threadIdx.x;
-  int num_blocks = (num_tokens_post_padded + block_size - 1) / block_size;
+  int num_blocks = (*num_tokens_post_padded + block_size - 1) / block_size;
   if (block >= num_blocks) {
     return;
   }

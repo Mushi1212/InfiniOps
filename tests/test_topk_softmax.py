@@ -4,8 +4,8 @@ import textwrap
 
 import infini.ops
 import pytest
-import torch
 
+import torch
 from tests.utils import get_stream
 
 
@@ -376,7 +376,10 @@ def test_topk_softmax_linked_rejects_is_padding(device):
         pytest.skip("linked `topk_softmax` provider is not active")
 
     result = subprocess.run(
-        [sys.executable, "-c", _IS_PADDING_SCRIPT], capture_output=True, text=True
+        [sys.executable, "-c", _IS_PADDING_SCRIPT],
+        check=False,
+        capture_output=True,
+        text=True,
     )
 
     assert result.returncode != 0
@@ -406,3 +409,16 @@ _IS_PADDING_SCRIPT = textwrap.dedent(
     )
     """
 )
+
+
+@pytest.mark.parametrize("experts", [128, 256, 257])
+def test_topk_softmax_eight_routes(device, experts):
+    scores = torch.linspace(-2, 2, experts, device=device).repeat(3, 1)
+    outputs = _make_outputs(scores, topk=8, index_dtype=torch.int32)
+    infini.ops.topk_softmax(
+        scores, None, None, True, *outputs, stream=get_stream(scores.device)
+    )
+    expected = _reference(scores, None, None, 8, True)
+    torch.testing.assert_close(outputs[0], expected[0], rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(outputs[1], expected[1].to(torch.int32))
+    torch.testing.assert_close(outputs[2], expected[2])

@@ -6,13 +6,11 @@ then checks the fused gate/up/down projection against a per-expert
 torch reference.
 """
 
-import torch
+import infini.ops
 import pytest
 
-import infini.ops
-
+import torch
 from tests.utils import get_stream
-
 
 if not hasattr(infini.ops, "moe_fused_dense"):
     pytest.skip(
@@ -131,8 +129,55 @@ def test_moe_fused_dense(dtype, rtol, atol, device):
         expert_ids,
         num_post,
         block_size,
+        activation="silu",
         stream=get_stream(device),
     )
 
     expected = _reference(hidden, w13, w2, topk_weights, topk_ids, block_size)
     torch.testing.assert_close(output, expected.to(dtype), rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("hidden,mid", [(257, 131), (2816, 704)])
+def test_single_token_geglu(device, dtype, hidden, mid):
+    if device != "cuda" or not (
+        hasattr(torch.version, "maca") or hasattr(torch.version, "mars")
+    ):
+        pytest.skip("The shared GeGLU provider targets MetaX and MARS")
+
+    generator = torch.Generator().manual_seed(73)
+
+    def sample(*shape):
+        return (torch.randn(*shape, generator=generator) * 0.04).to(
+            device=device, dtype=dtype
+        )
+
+    x = sample(1, hidden)
+    w13 = sample(4, 2 * mid, hidden)
+    w2 = sample(4, hidden, mid)
+    ids = torch.tensor([[3, 0, 3, 1]], device=device, dtype=torch.int32)
+    weights = torch.tensor([[0.3, 0.15, 0.2, 0.35]], device=device, dtype=torch.float32)
+    routes = _make_routing(ids, 4, 16, device)
+    out = torch.empty_like(x)
+    infini.ops.moe_fused_dense(
+        out,
+        x,
+        w13,
+        w2,
+        weights,
+        ids,
+        *routes,
+        16,
+        None,
+        None,
+        "gelu_pytorch_tanh",
+        stream=get_stream(device),
+    )
+    ref = torch.zeros_like(x, dtype=torch.float32)
+
+    for i, e in enumerate(ids[0].tolist()):
+        gate, up = (x.float() @ w13[e].float().T).to(dtype).float().chunk(2, dim=-1)
+        act = (torch.nn.functional.gelu(gate, approximate="tanh") * up).to(dtype)
+        ref += weights[0, i] * (act.float() @ w2[e].float().T).to(dtype).float()
+
+    torch.testing.assert_close(out, ref.to(dtype), rtol=0.02, atol=0.002)
