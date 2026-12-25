@@ -21,6 +21,7 @@
   "fused_qk_norm": {"implementations": [0]},
   "fused_qk_rms_norm": {"implementations": [0]},
   "gelu": {"implementations": [0]},
+  "gelu_tanh_mul": {"implementations": [0]},
   "gemm": {"implementations": [0]},
   "i8_gemm": {"implementations": [0]},
   "layer_norm": {"implementations": [0]},
