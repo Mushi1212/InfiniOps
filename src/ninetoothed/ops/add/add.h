@@ -8,6 +8,7 @@
 #include "add/infini_ops_ninetoothed_add.h"
 #include "base/add.h"
 #include "data_type.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {
@@ -112,6 +113,16 @@ class NineToothedAddImpl : public Add {
 #ifdef WITH_NVIDIA
 template <>
 class Operator<Add, Device::Type::kNvidia, 9>
+    : public detail::NineToothedAddImpl {
+ public:
+  using detail::NineToothedAddImpl::NineToothedAddImpl;
+  using detail::NineToothedAddImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<Add, Device::Type::kMoore, 9>
     : public detail::NineToothedAddImpl {
  public:
   using detail::NineToothedAddImpl::NineToothedAddImpl;

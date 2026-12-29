@@ -10,6 +10,7 @@
 #include "base/convolution.h"
 #include "convolution/infini_ops_ninetoothed_convolution.h"
 #include "data_type.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {
@@ -144,11 +145,13 @@ class NineToothedConvolutionImpl : public Convolution {
 
 }  // namespace detail
 
-#ifdef WITH_ILUVATAR
+#if defined(WITH_ILUVATAR) || defined(WITH_MOORE)
 // Let the dispatcher check the supported shape before selecting a provider.
 template <>
 struct detail::AutomaticDefault<Convolution> : std::true_type {};
+#endif
 
+#ifdef WITH_ILUVATAR
 template <>
 class Operator<Convolution, Device::Type::kIluvatar, 9>
     : public detail::NineToothedConvolutionImpl {
@@ -161,6 +164,16 @@ class Operator<Convolution, Device::Type::kIluvatar, 9>
 #ifdef WITH_NVIDIA
 template <>
 class Operator<Convolution, Device::Type::kNvidia, 9>
+    : public detail::NineToothedConvolutionImpl {
+ public:
+  using detail::NineToothedConvolutionImpl::NineToothedConvolutionImpl;
+  using detail::NineToothedConvolutionImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<Convolution, Device::Type::kMoore, 9>
     : public detail::NineToothedConvolutionImpl {
  public:
   using detail::NineToothedConvolutionImpl::NineToothedConvolutionImpl;

@@ -9,6 +9,7 @@
 #include "base/fused_add_rms_norm.h"
 #include "data_type.h"
 #include "fused_add_rms_norm/infini_ops_ninetoothed_fused_add_rms_norm.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {
@@ -102,6 +103,16 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
 #ifdef WITH_NVIDIA
 template <>
 class Operator<FusedAddRmsNorm, Device::Type::kNvidia, 9>
+    : public detail::NineToothedFusedAddRmsNormImpl {
+ public:
+  using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;
+  using detail::NineToothedFusedAddRmsNormImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<FusedAddRmsNorm, Device::Type::kMoore, 9>
     : public detail::NineToothedFusedAddRmsNormImpl {
  public:
   using detail::NineToothedFusedAddRmsNormImpl::NineToothedFusedAddRmsNormImpl;

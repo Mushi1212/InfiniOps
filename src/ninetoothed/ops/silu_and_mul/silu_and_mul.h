@@ -7,6 +7,7 @@
 
 #include "base/silu_and_mul.h"
 #include "data_type.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 #include "silu_and_mul/infini_ops_ninetoothed_silu_and_mul.h"
 
@@ -76,6 +77,16 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
 #ifdef WITH_NVIDIA
 template <>
 class Operator<SiluAndMul, Device::Type::kNvidia, 9>
+    : public detail::NineToothedSiluAndMulImpl {
+ public:
+  using detail::NineToothedSiluAndMulImpl::NineToothedSiluAndMulImpl;
+  using detail::NineToothedSiluAndMulImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<SiluAndMul, Device::Type::kMoore, 9>
     : public detail::NineToothedSiluAndMulImpl {
  public:
   using detail::NineToothedSiluAndMulImpl::NineToothedSiluAndMulImpl;

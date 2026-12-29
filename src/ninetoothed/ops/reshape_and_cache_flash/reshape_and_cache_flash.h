@@ -8,6 +8,7 @@
 
 #include "base/reshape_and_cache_flash.h"
 #include "data_type.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 #include "reshape_and_cache_flash/infini_ops_ninetoothed_reshape_and_cache_flash.h"
 
@@ -101,6 +102,17 @@ class NineToothedReshapeAndCacheFlashImpl : public ReshapeAndCacheFlash {
 #ifdef WITH_NVIDIA
 template <>
 class Operator<ReshapeAndCacheFlash, Device::Type::kNvidia, 9>
+    : public detail::NineToothedReshapeAndCacheFlashImpl {
+ public:
+  using detail::NineToothedReshapeAndCacheFlashImpl::
+      NineToothedReshapeAndCacheFlashImpl;
+  using detail::NineToothedReshapeAndCacheFlashImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<ReshapeAndCacheFlash, Device::Type::kMoore, 9>
     : public detail::NineToothedReshapeAndCacheFlashImpl {
  public:
   using detail::NineToothedReshapeAndCacheFlashImpl::

@@ -9,6 +9,7 @@
 #include "base/gelu.h"
 #include "data_type.h"
 #include "gelu/infini_ops_ninetoothed_gelu.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {
@@ -55,11 +56,13 @@ class NineToothedGeluImpl : public Gelu {
 
 }  // namespace detail
 
-#ifdef WITH_ILUVATAR
+#if defined(WITH_ILUVATAR) || defined(WITH_MOORE)
 // Let the dispatcher check the supported shape before selecting a provider.
 template <>
 struct detail::AutomaticDefault<Gelu> : std::true_type {};
+#endif
 
+#ifdef WITH_ILUVATAR
 template <>
 class Operator<Gelu, Device::Type::kIluvatar, 9>
     : public detail::NineToothedGeluImpl {
@@ -72,6 +75,16 @@ class Operator<Gelu, Device::Type::kIluvatar, 9>
 #ifdef WITH_NVIDIA
 template <>
 class Operator<Gelu, Device::Type::kNvidia, 9>
+    : public detail::NineToothedGeluImpl {
+ public:
+  using detail::NineToothedGeluImpl::NineToothedGeluImpl;
+  using detail::NineToothedGeluImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<Gelu, Device::Type::kMoore, 9>
     : public detail::NineToothedGeluImpl {
  public:
   using detail::NineToothedGeluImpl::NineToothedGeluImpl;

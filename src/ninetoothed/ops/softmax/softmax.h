@@ -8,6 +8,7 @@
 
 #include "base/softmax.h"
 #include "data_type.h"
+#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 #include "softmax/infini_ops_ninetoothed_softmax.h"
 
@@ -84,11 +85,13 @@ class NineToothedSoftmaxImpl : public Softmax {
 
 }  // namespace detail
 
-#ifdef WITH_ILUVATAR
+#if defined(WITH_ILUVATAR) || defined(WITH_MOORE)
 // Let the dispatcher check the supported shape before selecting a provider.
 template <>
 struct detail::AutomaticDefault<Softmax> : std::true_type {};
+#endif
 
+#ifdef WITH_ILUVATAR
 template <>
 class Operator<Softmax, Device::Type::kIluvatar, 9>
     : public detail::NineToothedSoftmaxImpl {
@@ -101,6 +104,16 @@ class Operator<Softmax, Device::Type::kIluvatar, 9>
 #ifdef WITH_NVIDIA
 template <>
 class Operator<Softmax, Device::Type::kNvidia, 9>
+    : public detail::NineToothedSoftmaxImpl {
+ public:
+  using detail::NineToothedSoftmaxImpl::NineToothedSoftmaxImpl;
+  using detail::NineToothedSoftmaxImpl::operator();
+};
+#endif
+
+#ifdef WITH_MOORE
+template <>
+class Operator<Softmax, Device::Type::kMoore, 9>
     : public detail::NineToothedSoftmaxImpl {
  public:
   using detail::NineToothedSoftmaxImpl::NineToothedSoftmaxImpl;
