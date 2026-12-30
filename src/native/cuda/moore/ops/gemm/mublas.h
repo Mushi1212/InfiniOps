@@ -12,6 +12,21 @@ class Operator<Gemm, Device::Type::kMoore>
  public:
   using BlasGemm<Blas<Device::Type::kMoore>>::BlasGemm;
 
+#ifdef WITH_NINETOOTHED
+  template <typename NineToothed = Operator<Gemm, Device::Type::kMoore, 9>,
+            typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<Gemm, NineToothed>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          NineToothed::supports(args...)) {
+        return false;
+      }
+    }
+    return true;
+  }
+#endif
+
  protected:
   const void* GetAlphaPtr(const float& alpha, DataType dtype) const override {
     if (BlasUtils<Device::Type::kMoore>::GetComputeType(dtype) ==
