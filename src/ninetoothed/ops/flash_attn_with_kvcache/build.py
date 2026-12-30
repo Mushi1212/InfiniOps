@@ -15,6 +15,7 @@ except Exception:
     pass
 from ninetoothed.backends.materializers.triton import (
     _is_ascend_triton_backend,
+    _resolve_gpu_triton_target,
     build_ascend_aot_module,
     build_gpu_aot_module,
 )
@@ -496,7 +497,8 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
       void* mid_m = base + mid_o_bytes;
       void* mid_l = base + mid_o_bytes + mid_ml_bytes;
       int rc = -1;
-      if (bh >= 128 && ngroup >= 2 && ngroup <= 16 && gqa_s1_idx >= 0) {{
+      const bool grouped = ngroup >= 2 && ngroup <= 16;
+      if (bh >= 128 && grouped && gqa_s1_idx >= 0) {{
         int32_t h_kv = H_KV;
         void* gqa_args[] = {{
             &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
@@ -509,7 +511,7 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
         rc = LaunchVariant(gqa_s1_idx, stream, static_cast<uint32_t>(B * H_KV),
                            static_cast<uint32_t>(num_splits), 1, gqa_args,
                            sizeof(gqa_args) / sizeof(gqa_args[0]));
-      }} else if (bh < 128 && s1_idx >= 0) {{
+      }} else if ((bh < 128 || grouped) && s1_idx >= 0) {{
         void* s1_args[] = {{
             &q_arg, &k_arg, &v_arg, &mid_o, &mid_m, &mid_l, &seq_arg, &bt_arg,
             &stride_qb, &stride_qh,
@@ -876,6 +878,15 @@ def _vision(Q, K, V, O, scale, M: tl.constexpr, N: tl.constexpr):
     tl.store(O + off, acc / den[:, None], mask)
 
 
+def _use_musa_wave128():
+    try:
+        target = _resolve_gpu_triton_target()
+    except RuntimeError:
+        # Allow stub generation when there is no active driver.
+        return False
+    return target.backend == "musa" and target.warp_size == 128
+
+
 def build(output_dir):
     if _is_ascend_triton_backend():
         _build_vision_fa(output_dir)
@@ -988,6 +999,9 @@ def build(output_dir):
     )
     s2_div16 = ("MidO_ptr", "MidM_ptr", "MidL_ptr", "Out_ptr", "stride_ob", "stride_oh")
 
+    # On MUSA wave128, a single warp per query head avoids padded GQA tiles
+    # and exposes more independent work across heads.
+    per_head = _use_musa_wave128()
     gpu_variants = []
     iluvatar = os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64"
     if iluvatar:
@@ -1035,7 +1049,7 @@ def build(output_dir):
                     "dispatch_var": "s1_idx",
                     "dispatch_cond": cond,
                     "divisible_by_16": s1_div16,
-                    "num_warps": 2,
+                    "num_warps": 1 if per_head else 2,
                     "num_stages": 2,
                     "signature": {
                         "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
@@ -1049,7 +1063,10 @@ def build(output_dir):
                         "scale": "fp32", "num_splits": "i32",
                         "D": "constexpr", "BLOCK_N": "constexpr",
                     },
-                    "constants": {"D": head_dim, "BLOCK_N": 64},
+                    "constants": {
+                        "D": head_dim,
+                        "BLOCK_N": 32 if per_head else 64,
+                    },
                 }
             )
             gpu_variants.append(
@@ -1100,6 +1117,13 @@ def build(output_dir):
                     },
                 }
             )
+
+    if per_head:
+        gpu_variants = [
+            variant
+            for variant in gpu_variants
+            if variant["kernel_fn"] is not _nt_flash_decode_gqa_splitk_stage1
+        ]
 
     build_gpu_aot_module(
         output_dir=output_dir,
