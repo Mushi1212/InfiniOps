@@ -1,11 +1,12 @@
-try:
-    import torch  # noqa: F401
-except Exception:
-    pass
-import triton
-import triton.language as tl
+from contextlib import suppress
 
+with suppress(ImportError, OSError):
+    import torch  # noqa: F401
+
+import triton.language as tl
 from ninetoothed.backends.materializers.triton import build_gpu_aot_module
+
+import triton
 
 
 @triton.jit
@@ -62,7 +63,10 @@ def _nt_flash_varlen_short_kernel(
     tl.max_contiguous(offs_d, D)
 
     q_raw = tl.load(
-        Q_ptr + (q_start + offs_m)[:, None] * stride_qs + h * stride_qh + offs_d[None, :],
+        Q_ptr
+        + (q_start + offs_m)[:, None] * stride_qs
+        + h * stride_qh
+        + offs_d[None, :],
         mask=mask_m[:, None],
         other=0.0,
     )
@@ -96,7 +100,9 @@ def _nt_flash_varlen_short_kernel(
             other=0.0,
         )
         scores = tl.dot(q, tl.trans(k)).to(tl.float32) * scale
-        causal_mask = mask_n[None, :] & (offs_n[None, :] <= (offs_m[:, None] + causal_offset))
+        causal_mask = mask_n[None, :] & (
+            offs_n[None, :] <= (offs_m[:, None] + causal_offset)
+        )
         scores = tl.where(causal_mask, scores, -float("inf"))
 
         m_ij = tl.max(scores, axis=1)
@@ -120,7 +126,10 @@ def _nt_flash_varlen_short_kernel(
     out_f32 = acc * inv_l[:, None]
     out = out_f32.to(tl.float16) if OUT_IS_FP16 else out_f32.to(tl.bfloat16)
     tl.store(
-        Out_ptr + (q_start + offs_m)[:, None] * stride_os + h * stride_oh + offs_d[None, :],
+        Out_ptr
+        + (q_start + offs_m)[:, None] * stride_os
+        + h * stride_oh
+        + offs_d[None, :],
         out,
         mask=mask_m[:, None],
     )
@@ -200,11 +209,20 @@ _GPU_LAUNCH_FN_CODE = """extern "C" int launch_infini_ops_ninetoothed_flash_attn
 
 def build(output_dir):
     div16 = (
-        "Q_ptr", "K_ptr", "V_ptr", "Out_ptr",
-        "stride_qs", "stride_qh",
-        "stride_kb", "stride_ks", "stride_kh",
-        "stride_vb", "stride_vs", "stride_vh",
-        "stride_os", "stride_oh",
+        "Q_ptr",
+        "K_ptr",
+        "V_ptr",
+        "Out_ptr",
+        "stride_qs",
+        "stride_qh",
+        "stride_kb",
+        "stride_ks",
+        "stride_kh",
+        "stride_vb",
+        "stride_vs",
+        "stride_vh",
+        "stride_os",
+        "stride_oh",
     )
     gpu_variants = []
     for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
@@ -214,26 +232,43 @@ def build(output_dir):
                     "kernel_fn": _nt_flash_varlen_short_kernel,
                     "dispatch_var": "varlen_idx",
                     "dispatch_cond": f"dtype_code == {dtype_code} && D == {head_dim}",
+                    "enable_musa_mma": not out_is_fp16 and head_dim == 128,
                     "divisible_by_16": div16,
                     "num_warps": 2,
                     "num_stages": 1,
                     "signature": {
-                        "Q_ptr": ptr_ty, "K_ptr": ptr_ty, "V_ptr": ptr_ty,
+                        "Q_ptr": ptr_ty,
+                        "K_ptr": ptr_ty,
+                        "V_ptr": ptr_ty,
                         "Out_ptr": ptr_ty,
-                        "CuSeqlensQ_ptr": "*i32", "CuSeqlensK_ptr": "*i32",
+                        "CuSeqlensQ_ptr": "*i32",
+                        "CuSeqlensK_ptr": "*i32",
                         "BlockTable_ptr": "*i32",
-                        "stride_qs": "i32", "stride_qh": "i32",
-                        "stride_kb": "i32", "stride_ks": "i32", "stride_kh": "i32",
-                        "stride_vb": "i32", "stride_vs": "i32", "stride_vh": "i32",
-                        "stride_os": "i32", "stride_oh": "i32",
-                        "H": "i32", "ngroup": "i32",
-                        "has_block_table": "i32", "stride_bt_b": "i32",
-                        "page_size": "i32", "scale": "fp32",
-                        "D": "constexpr", "BLOCK_M": "constexpr",
-                        "BLOCK_N": "constexpr", "OUT_IS_FP16": "constexpr",
+                        "stride_qs": "i32",
+                        "stride_qh": "i32",
+                        "stride_kb": "i32",
+                        "stride_ks": "i32",
+                        "stride_kh": "i32",
+                        "stride_vb": "i32",
+                        "stride_vs": "i32",
+                        "stride_vh": "i32",
+                        "stride_os": "i32",
+                        "stride_oh": "i32",
+                        "H": "i32",
+                        "ngroup": "i32",
+                        "has_block_table": "i32",
+                        "stride_bt_b": "i32",
+                        "page_size": "i32",
+                        "scale": "fp32",
+                        "D": "constexpr",
+                        "BLOCK_M": "constexpr",
+                        "BLOCK_N": "constexpr",
+                        "OUT_IS_FP16": "constexpr",
                     },
                     "constants": {
-                        "D": head_dim, "BLOCK_M": 32, "BLOCK_N": 32,
+                        "D": head_dim,
+                        "BLOCK_M": 32,
+                        "BLOCK_N": 32,
                         "OUT_IS_FP16": out_is_fp16,
                     },
                 }
