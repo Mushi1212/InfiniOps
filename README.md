@@ -48,7 +48,7 @@ InfiniOps extension so `import infini.ops` can load its runtime dependency.
 | `-DWITH_MOORE=[ON\|OFF]` | Compile the Moore implementation | OFF |
 | `-DWITH_CAMBRICON=[ON\|OFF]` | Compile the Cambricon implementation | OFF |
 | `-DWITH_ASCEND=[ON\|OFF]` | Compile the Ascend implementation | OFF |
-| `-DWITH_NINETOOTHED=[ON\|OFF]` | Compile NineToothed kernels for NVIDIA, MetaX, Iluvatar, Moore or Ascend | OFF |
+| `-DWITH_NINETOOTHED=[ON\|OFF]` | Compile NineToothed-generated NVIDIA kernels; also requires `-DWITH_NVIDIA=ON` and Python packages `ninetoothed` and `ntops` | OFF |
 | `-DWITH_TORCH=[ON\|OFF]` | Compile generated PyTorch ATen-backed operators | OFF |
 | `-DBUILD_NVIDIA_W4_MARLIN=[ON\|OFF]` | Build AWQ/GPTQ Marlin providers; requires CUDA >= 12.3 and C++20 | OFF |
 | `-DAUTO_DETECT_DEVICES=[ON\|OFF]` | Auto-detect available platforms | ON |
@@ -59,21 +59,6 @@ If no accelerator options are provided and auto-detection finds nothing, `WITH_C
 For NineToothed builds, install `ninetoothed` and `ntops` from the exact Git
 revisions pinned in `.github/ci_config.yml`. Equivalent Python package version
 numbers do not guarantee the same source tree.
-
-For the Moore MiniCPM-V 2.6 operator set, use a MUSA-capable NineToothed
-checkout with the MUSA Triton fork and torch_musa. The S4000 target below
-uses MP 22 with a warp size of 128. Set the target to match the build device.
-
-```bash
-export NINETOOTHED_TRITON_TARGET=musa:22:128
-cmake -S . -B build-moore -DCMAKE_BUILD_TYPE=Release \
-  -DAUTO_DETECT_DEVICES=OFF -DWITH_CPU=ON -DWITH_MOORE=ON \
-  -DMUSA_ARCHITECTURES=22 -DWITH_TORCH=ON -DWITH_LINKED=OFF \
-  -DWITH_NINETOOTHED=ON \
-  -DINFINI_OPS_OPS="$PWD/scripts/configs/ops_moore_minicpm_v_2_6_ninetoothed.json" \
-  -DINFINI_OPS_NINETOOTHED_OPS=silu_and_mul,add,fused_add_rms_norm,reshape_and_cache_flash,flash_attn_varlen_func,flash_attn_with_kvcache,convolution,softmax,gelu
-cmake --build build-moore --target infiniops
-```
 
 For Hygon builds, set `DTK_ROOT` to the DTK installation root if it is not installed at `/opt/dtk`. You can override the default DCU arch with `-DHYGON_ARCH=<arch>` when configuring CMake.
 

@@ -10,7 +10,6 @@
 #include "base/convolution.h"
 #include "convolution/infini_ops_ninetoothed_convolution.h"
 #include "data_type.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {

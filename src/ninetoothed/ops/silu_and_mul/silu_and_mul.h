@@ -7,7 +7,6 @@
 
 #include "base/silu_and_mul.h"
 #include "data_type.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 #include "silu_and_mul/infini_ops_ninetoothed_silu_and_mul.h"
 

@@ -9,7 +9,6 @@
 #include "base/fused_add_rms_norm.h"
 #include "data_type.h"
 #include "fused_add_rms_norm/infini_ops_ninetoothed_fused_add_rms_norm.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {

@@ -306,6 +306,16 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
   std::size_t required_workspace_bytes_{0};
 };
 
+#if defined(WITH_MOORE)
+template <>
+class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
+    : public NineToothedFlashAttnWithKvcache<Device::Type::kMoore> {
+ public:
+  using NineToothedFlashAttnWithKvcache<
+      Device::Type::kMoore>::NineToothedFlashAttnWithKvcache;
+};
+#endif
+
 #if defined(WITH_METAX)
 template <>
 class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>

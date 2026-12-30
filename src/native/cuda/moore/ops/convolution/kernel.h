@@ -15,6 +15,22 @@ class Operator<Convolution, Device::Type::kMoore>
     : public CudaConv<Runtime<Device::Type::kMoore>, Convolution> {
  public:
   using CudaConv<Runtime<Device::Type::kMoore>, Convolution>::CudaConv;
+
+#ifdef WITH_NINETOOTHED
+  template <
+      typename NineToothed = Operator<Convolution, Device::Type::kMoore, 9>,
+      typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<Convolution, NineToothed>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          NineToothed::supports(args...)) {
+        return false;
+      }
+    }
+    return true;
+  }
+#endif
 };
 
 }  // namespace infini::ops

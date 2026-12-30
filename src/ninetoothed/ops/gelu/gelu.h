@@ -9,7 +9,6 @@
 #include "base/gelu.h"
 #include "data_type.h"
 #include "gelu/infini_ops_ninetoothed_gelu.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {

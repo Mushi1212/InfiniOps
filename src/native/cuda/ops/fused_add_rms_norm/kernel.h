@@ -24,6 +24,7 @@ class CudaFusedAddRmsNorm : public FusedAddRmsNorm {
                        const std::optional<Tensor> weight, float) {
     if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
                   Backend::kDeviceType == Device::Type::kNvidia ||
+                  Backend::kDeviceType == Device::Type::kMoore ||
                   Backend::kDeviceType == Device::Type::kIluvatar) {
       if (config.implementation_index() == Config::kAutomaticImplementation &&
           detail::ListContains(

@@ -8,7 +8,6 @@
 
 #include "base/softmax.h"
 #include "data_type.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 #include "softmax/infini_ops_ninetoothed_softmax.h"
 

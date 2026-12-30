@@ -41,6 +41,24 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 8>
   using Base::Base;
   using Base::operator();
 
+#if defined(WITH_MOORE) && defined(WITH_NINETOOTHED)
+  using FlashAttnVarlenFunc::supports;
+
+  template <typename NineToothed =
+                Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>,
+            typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<FlashAttnVarlenFunc, NineToothed>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          NineToothed::supports(args...)) {
+        return false;
+      }
+    }
+    return FlashAttnVarlenFunc::supports(args...);
+  }
+#endif
+
   void operator()(const Tensor q, const Tensor k, const Tensor v,
                   const Tensor cu_seqlens_q, const Tensor cu_seqlens_k,
                   const std::optional<Tensor> alibi_slopes,

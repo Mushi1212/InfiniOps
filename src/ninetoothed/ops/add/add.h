@@ -8,7 +8,6 @@
 #include "add/infini_ops_ninetoothed_add.h"
 #include "base/add.h"
 #include "data_type.h"
-#include "ninetoothed/moore.h"
 #include "ninetoothed/tensor.h"
 
 namespace infini::ops {

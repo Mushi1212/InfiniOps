@@ -12,6 +12,24 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 8>
   using FlashAttnWithKvcache::FlashAttnWithKvcache;
   using FlashAttnWithKvcache::operator();
 
+#ifdef WITH_NINETOOTHED
+  using FlashAttnWithKvcache::supports;
+
+  template <typename NineToothed =
+                Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>,
+            typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<FlashAttnWithKvcache, NineToothed>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          NineToothed::supports(args...)) {
+        return false;
+      }
+    }
+    return FlashAttnWithKvcache::supports(args...);
+  }
+#endif
+
   void operator()(const Tensor q, Tensor k_cache, Tensor v_cache,
                   const std::optional<Tensor> k, const std::optional<Tensor> v,
                   const std::optional<Tensor> rotary_cos,

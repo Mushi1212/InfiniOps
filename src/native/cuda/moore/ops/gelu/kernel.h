@@ -15,6 +15,21 @@ class Operator<Gelu, Device::Type::kMoore>
     : public CudaGelu<Runtime<Device::Type::kMoore>> {
  public:
   using CudaGelu<Runtime<Device::Type::kMoore>>::CudaGelu;
+
+#ifdef WITH_NINETOOTHED
+  template <typename NineToothed = Operator<Gelu, Device::Type::kMoore, 9>,
+            typename... Args>
+  static bool supports(const Config& config, const Args&... args) {
+    if (config.requires_config_aware_provider()) return false;
+    if constexpr (std::is_base_of_v<Gelu, NineToothed>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation &&
+          NineToothed::supports(args...)) {
+        return false;
+      }
+    }
+    return true;
+  }
+#endif
 };
 
 }  // namespace infini::ops

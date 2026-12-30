@@ -158,6 +158,16 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
   }
 };
 
+#if defined(WITH_MOORE)
+template <>
+class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
+    : public NineToothedFlashAttnVarlenFunc<Device::Type::kMoore> {
+ public:
+  using NineToothedFlashAttnVarlenFunc<
+      Device::Type::kMoore>::NineToothedFlashAttnVarlenFunc;
+};
+#endif
+
 #if defined(WITH_METAX)
 template <>
 class Operator<FlashAttnVarlenFunc, Device::Type::kMetax, 9>
