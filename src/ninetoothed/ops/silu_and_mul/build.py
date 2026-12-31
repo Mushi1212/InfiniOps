@@ -8,14 +8,16 @@ _CONFIGS = tuple(
 
 
 def premake(dtype):
-    def arrangement(x, width, out):
-        return x.tile((1024,)), width, out.tile((1024,))
+    def arrangement(x, width, reciprocal, out):
+        return x.tile((1024,)), width, reciprocal, out.tile((1024,))
 
-    def application(x, width, out):
-        # The output is packed. Skip one up projection per preceding row.
-        index = ntl.cast(out.offsets(0), ntl.int32)
-        row = ntl.cast(index // width, ntl.int64)
-        gate_index = row * width + index
+    def application(x, width, reciprocal, out):
+        # For index < 2**32 the rounded-down reciprocal misses at most one row.
+        # Skip one up projection per preceding row in the packed input.
+        index = ntl.cast(out.offsets(0), ntl.int64)
+        row = (index * reciprocal) >> 32
+        base = row * width
+        gate_index = index + ntl.where(index - base >= width, base + width, base)
         gate = ntl.cast(x.source[gate_index], ntl.float32)
         up = ntl.cast(x.source[gate_index + width], ntl.float32)
         sigmoid = 1.0 / (1.0 + ntl.exp(-gate))
@@ -24,6 +26,7 @@ def premake(dtype):
     tensors = (
         ninetoothed.Tensor(1, dtype=dtype),
         ninetoothed.Tensor(0, dtype=ninetoothed.int32),
+        ninetoothed.Tensor(0, dtype=ninetoothed.int64),
         ninetoothed.Tensor(1, dtype=dtype),
     )
     return arrangement, application, tensors

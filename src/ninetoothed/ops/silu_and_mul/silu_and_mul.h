@@ -60,10 +60,14 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
     std::uint64_t in_size = input.numel(), out_size = output_size_;
     std::int64_t stride = 1;
     auto width = static_cast<std::int32_t>(hidden_size_);
+    // Compute the fixed-point reciprocal once per launch. The bounds in
+    // supports() keep the product with each output index within int64_t.
+    std::int64_t reciprocal = (std::int64_t{1} << 32) / width;
     const int rc = launch_infini_ops_ninetoothed_silu_and_mul(
         stream_,
         ninetoothed::Tensor(const_cast<void*>(input.data()), &in_size, &stride),
         NineToothedTensor{&width, nullptr, nullptr},
+        NineToothedTensor{&reciprocal, nullptr, nullptr},
         ninetoothed::Tensor(out.data(), &out_size, &stride),
         ninetoothed::DataTypeIndex(out.dtype()));
     if (rc != 0)
