@@ -9,6 +9,9 @@
 #include "base/add.h"
 #include "data_type.h"
 #include "ninetoothed/tensor.h"
+#ifdef WITH_METAX
+#include "add/infini_ops_ninetoothed_add_rows.h"
+#endif
 
 namespace infini::ops {
 
@@ -94,15 +97,35 @@ class NineToothedAddImpl : public Add {
     std::uint64_t size = output_size_, rhs_size = other.numel();
     std::int64_t stride = 1;
     double factor = alpha;
-    auto view = [&](const Tensor& tensor, std::uint64_t& length) {
-      if (mode == kStrided) return ninetoothed::Tensor(tensor);
-      return ninetoothed::Tensor(const_cast<void*>(tensor.data()), &length,
-                                 &stride);
-    };
-    const int rc = launch_infini_ops_ninetoothed_add(
-        stream_, view(input, size), view(other, rhs_size),
-        NineToothedTensor{&factor, nullptr, nullptr}, view(out, size),
-        ninetoothed::DataTypeIndex(out.dtype()), mode);
+    int rc;
+#ifdef WITH_METAX
+    // The flat broadcast kernel is faster for small batches.
+    constexpr Tensor::Size kMinTiledRows = 64;
+    if (input.device().type() == Device::Type::kMetax && mode == kRow &&
+        size >= kMinTiledRows * rhs_size) {
+      std::uint64_t shape[] = {size / rhs_size, rhs_size};
+      std::uint64_t row[] = {1, rhs_size};
+      std::int64_t strides[] = {static_cast<std::int64_t>(rhs_size), 1};
+      rc = launch_infini_ops_ninetoothed_add_rows(
+          stream_,
+          ninetoothed::Tensor(const_cast<void*>(input.data()), shape, strides),
+          ninetoothed::Tensor(const_cast<void*>(other.data()), row, strides),
+          NineToothedTensor{&factor, nullptr, nullptr},
+          ninetoothed::Tensor(out.data(), shape, strides),
+          ninetoothed::DataTypeIndex(out.dtype()));
+    } else
+#endif
+    {
+      auto view = [&](const Tensor& tensor, std::uint64_t& length) {
+        if (mode == kStrided) return ninetoothed::Tensor(tensor);
+        return ninetoothed::Tensor(const_cast<void*>(tensor.data()), &length,
+                                   &stride);
+      };
+      rc = launch_infini_ops_ninetoothed_add(
+          stream_, view(input, size), view(other, rhs_size),
+          NineToothedTensor{&factor, nullptr, nullptr}, view(out, size),
+          ninetoothed::DataTypeIndex(out.dtype()), mode);
+    }
     if (rc != 0) throw std::runtime_error("NineToothed add launch failed");
   }
 };

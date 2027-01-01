@@ -10,7 +10,7 @@
 #include "data_type.h"
 #include "ninetoothed/tensor.h"
 #include "reshape_and_cache_flash/infini_ops_ninetoothed_reshape_and_cache_flash.h"
-#ifdef WITH_MOORE
+#if defined(WITH_MOORE) || defined(WITH_METAX)
 #include "reshape_and_cache_flash/infini_ops_ninetoothed_reshape_and_cache_flash_flat.h"
 #endif
 
@@ -87,10 +87,13 @@ class NineToothedReshapeAndCacheFlashImpl : public ReshapeAndCacheFlash {
     const ninetoothed::Tensor slots(const_cast<void*>(slot_mapping.data()),
                                     mapping, unit);
     int rc;
-#ifdef WITH_MOORE
+#if defined(WITH_MOORE) || defined(WITH_METAX)
+    constexpr Tensor::Size kMinMetaxTokens = 64;
     // A linear slot addresses the entire cache only when pages have no gaps.
-    if (key.device().type() == Device::Type::kMoore && width != 0 &&
-        (width & (width - 1)) == 0 &&
+    if ((key.device().type() == Device::Type::kMoore ||
+         (key.device().type() == Device::Type::kMetax &&
+          num_tokens_ >= kMinMetaxTokens)) &&
+        width != 0 && (width & (width - 1)) == 0 &&
         num_tokens_ <= std::numeric_limits<std::int32_t>::max() / width &&
         key_cache.IsContiguous() && value_cache.IsContiguous() &&
         num_tokens_ * width <= key_cache.numel()) {

@@ -103,10 +103,14 @@ def build(output_dir):
         target = _resolve_gpu_triton_target()
     except RuntimeError:
         return
-    if target.backend == "musa":
+    if target.backend in ("musa", "metax", "maca"):
         ninetoothed.build(
             premake_flat,
-            _CONFIGS,
+            _CONFIGS
+            if target.backend == "musa"
+            else tuple(
+                (args, kwargs, {"num_warps": 1}) for args, kwargs, _ in _CONFIGS
+            ),
             caller="cuda",
             kernel_name="infini_ops_ninetoothed_reshape_and_cache_flash_flat",
             output_dir=variant_dir,
