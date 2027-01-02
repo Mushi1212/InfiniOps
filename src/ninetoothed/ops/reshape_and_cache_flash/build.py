@@ -2,7 +2,10 @@
 
 import ninetoothed
 import ninetoothed.language as ntl
-from ninetoothed.backends.materializers.triton import _resolve_gpu_triton_target
+from ninetoothed.backends.materializers.triton import (
+    _is_ascend_triton_backend,
+    _resolve_gpu_triton_target,
+)
 
 _CONFIGS = tuple(
     ((), {"dtype": dtype}, {"num_warps": 4})
@@ -36,7 +39,11 @@ def premake(dtype):
         key_cache.source[page, offset, col] = key
         value_cache.source[page, offset, col] = value
 
-    tensors = (
+    return arrangement, application, _tensors(dtype)
+
+
+def _tensors(dtype):
+    return (
         ninetoothed.Tensor(2, dtype=dtype),
         ninetoothed.Tensor(2, dtype=dtype),
         ninetoothed.Tensor(2, dtype=ninetoothed.int64, other=-1),
@@ -44,7 +51,40 @@ def premake(dtype):
         ninetoothed.Tensor(3, dtype=dtype),
     )
 
-    return arrangement, application, tensors
+
+def premake_rows(dtype):
+    """Tile tokens separately so the slot and page coordinates stay scalar."""
+
+    def arrangement(key, value, slots, key_cache, value_cache):
+        def tile(x):
+            rows = x.tile((1, 512))
+            # Drop the singleton lane axis before taking the token offset.
+            rows.dtype = rows.dtype.squeeze(0)
+            return rows
+
+        def cache_domain(cache):
+            return cache[:1, 0, :].expand((key.shape[0], -1)).tile((1, 512))
+
+        return (
+            tile(key),
+            tile(value),
+            slots.tile((1, 1)),
+            cache_domain(key_cache),
+            cache_domain(value_cache),
+        )
+
+    def application(key, value, slots, key_cache, value_cache):
+        row = key.offsets(0)
+        col = key.offsets(1)
+        slot = slots.source[row, 0]
+        page_size = key_cache.source.shape[1]
+        if (slot >= 0) & (slot < key_cache.source.shape[0] * page_size):
+            page = slot // page_size
+            offset = slot % page_size
+            key_cache.source[page, offset, col] = key.source[row, col]
+            value_cache.source[page, offset, col] = value.source[row, col]
+
+    return arrangement, application, _tensors(dtype)
 
 
 def premake_flat(dtype):
@@ -93,9 +133,12 @@ def premake_flat(dtype):
 def build(output_dir):
     variant_dir = output_dir / "reshape_and_cache_flash"
     variant_dir.mkdir(parents=True, exist_ok=True)
+    use_rows = _is_ascend_triton_backend()
+
     ninetoothed.build(
-        premake,
+        premake_rows if use_rows else premake,
         _CONFIGS,
+        **({"vectorize_rows": True} if use_rows else {}),
         caller="cuda",
         kernel_name="infini_ops_ninetoothed_reshape_and_cache_flash",
         output_dir=variant_dir,

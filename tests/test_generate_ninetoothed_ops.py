@@ -133,3 +133,31 @@ def test_discovers_ninetoothed_operator_build_modules(monkeypatch):
 
     assert "rms_norm" in ops
     assert "fused_add_rms_norm" in ops
+
+
+def test_cache_scatter_backend_layouts(monkeypatch, tmp_path):
+    import pytest
+
+    nt = pytest.importorskip("ninetoothed")
+    generator = _load_generator_module(nt, monkeypatch)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "build", None)
+    op = generator._load_op_module("reshape_and_cache_flash")
+    calls = []
+
+    def record(premake, configs, **options):
+        calls.append((premake, options.get("vectorize_rows", False)))
+
+    monkeypatch.setattr(nt, "build", record)
+    for backend in ("npu", "cuda", "musa", "metax", "maca"):
+        target = types.SimpleNamespace(backend=backend)
+        monkeypatch.setattr(op, "_is_ascend_triton_backend", lambda: backend == "npu")
+        monkeypatch.setattr(op, "_resolve_gpu_triton_target", lambda: target)
+        calls.clear()
+        op.build(tmp_path)
+        expected = (
+            [(op.premake_rows, True)] if backend == "npu" else [(op.premake, False)]
+        )
+        if backend in ("musa", "metax", "maca"):
+            expected.append((op.premake_flat, False))
+        assert calls == expected

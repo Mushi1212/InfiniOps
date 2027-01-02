@@ -39,7 +39,7 @@ class Operator<ReshapeAndCacheFlash, Device::Type::kAscend>
             static_cast<std::size_t>(9),
             typename ActiveImplementations<ReshapeAndCacheFlash,
                                            Device::Type::kAscend>::type{})) {
-      if (Operator<ReshapeAndCacheFlash, Device::Type::kAscend, 9>::supports(
+      if (Operator<ReshapeAndCacheFlash, Device::Type::kAscend, 9>::prefers(
               std::forward<Args>(args)...)) {
         return false;
       }

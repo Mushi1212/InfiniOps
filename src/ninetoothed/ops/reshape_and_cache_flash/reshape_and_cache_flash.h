@@ -179,6 +179,33 @@ class Operator<ReshapeAndCacheFlash, Device::Type::kAscend, 9>
       NineToothedReshapeAndCacheFlashImpl;
   using detail::NineToothedReshapeAndCacheFlashImpl::operator();
 
+  static bool prefers(const Tensor& key, const Tensor& value,
+                      const Tensor& slots, const Tensor& k_scale,
+                      const Tensor& v_scale, const std::string& mode,
+                      const Tensor& key_cache, const Tensor& value_cache) {
+    if (!supports(key, value, slots, k_scale, v_scale, mode, key_cache,
+                  value_cache)) {
+      return false;
+    }
+#ifdef INFINI_HAS_CUSTOM_KERNELS
+    // Prefer the measured single-tile BF16 path only when the AOT unit-stride
+    // variant can run. Keep other layouts on the native strided implementation.
+    constexpr std::size_t kRowWidth = 512;
+    if (key.dtype() != DataType::kBFloat16 ||
+        key.size(1) * key.size(2) != kRowWidth || !key_cache.IsContiguous() ||
+        !value_cache.IsContiguous()) {
+      return false;
+    }
+    for (const auto* tensor :
+         {&key, &value, &slots, &key_cache, &value_cache}) {
+      if (reinterpret_cast<std::uintptr_t>(tensor->data()) % 16 != 0) {
+        return false;
+      }
+    }
+#endif
+    return true;
+  }
+
   static bool supports(const Tensor& key, const Tensor& value,
                        const Tensor& slots, const Tensor& k_scale,
                        const Tensor& v_scale, const std::string& mode,
