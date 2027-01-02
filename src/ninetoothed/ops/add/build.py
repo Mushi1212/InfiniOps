@@ -41,6 +41,7 @@ def premake(dtype, mode):
         ninetoothed.Tensor(0, dtype=ninetoothed.float64),
         ninetoothed.Tensor(rank, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
@@ -50,6 +51,7 @@ def premake_rows(dtype):
     def arrangement(x, other, alpha, out):
         tile = (1, 1024)
         rows = other.expand((x.shape[0], -1))
+
         return x.tile(tile), rows.tile(tile), alpha, out.tile(tile)
 
     def application(x, other, alpha, out):
@@ -63,6 +65,7 @@ def premake_rows(dtype):
         ninetoothed.Tensor(0, dtype=ninetoothed.float64),
         ninetoothed.Tensor(2, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
@@ -82,6 +85,7 @@ def build(output_dir):
         target = _resolve_gpu_triton_target()
     except RuntimeError:
         return
+
     if target.backend in ("metax", "maca"):
         ninetoothed.build(
             premake_rows,

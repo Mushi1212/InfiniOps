@@ -6,6 +6,7 @@ import ninetoothed.language as ntl
 from ninetoothed import Tensor
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+
 if _NINETOOTHED_DIR not in sys.path:
     sys.path.insert(0, _NINETOOTHED_DIR)
 
@@ -56,8 +57,10 @@ def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
 
     def application(lhs, rhs, bias, has_bias, output):
         acc = ntl.zeros(output.shape, dtype=ntl.float32)
+
         for k in range(lhs.shape[0]):
             acc += ntl.dot(lhs[k], rhs[k])
+
         bias_scale = ntl.cast(has_bias, ntl.float32)
         acc = acc + bias_scale * ntl.cast(bias, ntl.float32)
         output = ntl.cast(acc, output.dtype)  # noqa: F841
@@ -69,6 +72,7 @@ def premake(dtype=None, block_size_m=64, block_size_n=64, block_size_k=32):
         Tensor(0, dtype=ninetoothed.float64),
         Tensor(4, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 

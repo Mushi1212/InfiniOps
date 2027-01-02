@@ -7,13 +7,14 @@ import ninetoothed.language as ntl
 from ninetoothed import Tensor
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+
 if _NINETOOTHED_DIR not in sys.path:
     sys.path.insert(0, _NINETOOTHED_DIR)
 
 from target_config import elementwise_num_warps  # noqa: E402
 
 _DTYPES = ("float32", "float16", "bfloat16")
-_MODES = (0, 1)  # 0: exact ("none"), 1: tanh ("tanh")
+_MODES = (0, 1)  # Select exact or `tanh` approximation.
 _BLOCK_SIZE = 2048
 _NUM_WARPS = elementwise_num_warps(_BLOCK_SIZE)
 
@@ -53,6 +54,7 @@ def premake(dtype=None, mode=0, block_size=2048):
         Tensor(1, dtype=dtype),
         Tensor(1, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 

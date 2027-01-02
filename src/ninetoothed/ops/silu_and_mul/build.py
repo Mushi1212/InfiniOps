@@ -30,6 +30,7 @@ def premake(dtype):
         ninetoothed.Tensor(0, dtype=ninetoothed.int64),
         ninetoothed.Tensor(1, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
@@ -45,6 +46,7 @@ def premake_rows(dtype):
         out = ntl.cast(x * sigmoid * ntl.cast(up, ntl.float32), out.dtype)  # noqa: F841
 
     tensors = tuple(ninetoothed.Tensor(2, dtype=dtype) for _ in range(3))
+
     return arrangement, application, tensors
 
 
@@ -64,6 +66,7 @@ def build(output_dir):
         target = _resolve_gpu_triton_target()
     except RuntimeError:
         return
+
     if target.backend in ("metax", "maca"):
         ninetoothed.build(
             premake_rows,

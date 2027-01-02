@@ -43,6 +43,7 @@ def premake(dtype):
         ninetoothed.Tensor(3, dtype=dtype),
         ninetoothed.Tensor(3, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
@@ -85,6 +86,7 @@ def premake_flat(dtype):
         ninetoothed.Tensor(1, dtype=dtype),
         ninetoothed.Tensor(1, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
@@ -99,10 +101,12 @@ def build(output_dir):
         output_dir=variant_dir,
         lazy=False,
     )
+
     try:
         target = _resolve_gpu_triton_target()
     except RuntimeError:
         return
+
     if target.backend in ("musa", "metax", "maca"):
         ninetoothed.build(
             premake_flat,

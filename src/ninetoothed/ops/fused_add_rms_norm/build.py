@@ -19,6 +19,7 @@ def premake(dtype, bucket, block_size):
         def arrange(tensor):
             row = tensor.tile(tile_shape)[:, 0].unsqueeze(1)
             row.dtype = row.dtype.squeeze(0)
+
             return row
 
         return (

@@ -50,6 +50,7 @@ def _nt_flash_varlen_short_kernel(
     q_len = q_end - q_start
 
     m_start = pid_m * BLOCK_M
+
     if m_start >= q_len:
         return
 
@@ -81,6 +82,7 @@ def _nt_flash_varlen_short_kernel(
 
     for start_n in range(0, max_n, BLOCK_N):
         offs_n = start_n + tl.arange(0, BLOCK_N)
+
         if has_block_table != 0:
             logical_block = start_n // page_size
             page_off = start_n % page_size
@@ -225,6 +227,7 @@ def build(output_dir):
         "stride_oh",
     )
     gpu_variants = []
+
     for dtype_code, ptr_ty, out_is_fp16 in ((0, "*fp16", True), (1, "*bf16", False)):
         for head_dim in (64, 128):
             gpu_variants.append(

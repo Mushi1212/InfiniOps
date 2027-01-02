@@ -17,6 +17,7 @@ def detect_target() -> tuple[str, int]:
         target = driver.active.get_current_target()
         backend = str(getattr(target, "backend", "cuda") or "cuda").lower()
         warp_size = int(getattr(target, "warp_size", 32) or 32)
+
         return backend, warp_size
     except Exception:
         return "cuda", 32
@@ -25,6 +26,7 @@ def detect_target() -> tuple[str, int]:
 def _nearest_pow2(value: int, *, min_val: int = 1, max_val: int = 16) -> int:
     value = max(min_val, min(max_val, value))
     p = 1
+
     while p * 2 <= value:
         p *= 2
     return p
@@ -40,13 +42,13 @@ def warps_for_threads(
     """Compute a power-of-two ``num_warps`` achieving ``target_threads``."""
     if warp_size is None:
         _, warp_size = detect_target()
+
     raw = max(1, target_threads // max(1, warp_size))
+
     return _nearest_pow2(raw, min_val=min_warps, max_val=max_warps)
 
 
-def rms_norm_num_warps(
-    block_size: int, *, warp_size: int | None = None
-) -> int:
+def rms_norm_num_warps(block_size: int, *, warp_size: int | None = None) -> int:
     """Return ``num_warps`` for row-wise RMSNorm / FusedAddRmsNorm.
 
     Targets ~8 elements/thread (~512 threads for BS=4096) to prevent register
@@ -54,15 +56,15 @@ def rms_norm_num_warps(
     """
     if warp_size is None:
         _, warp_size = detect_target()
+
     target_threads = 512 if block_size >= 4096 else 256
+
     return warps_for_threads(
         target_threads, warp_size=warp_size, min_warps=1, max_warps=16
     )
 
 
-def softmax_num_warps(
-    block_size: int, *, warp_size: int | None = None
-) -> int:
+def softmax_num_warps(block_size: int, *, warp_size: int | None = None) -> int:
     """Return ``num_warps`` for single-pass vectorized Softmax.
 
     On wave64 GPUs (MetaX/Hygon), 1 warp (64 threads) for BS<=2048 avoids
@@ -72,6 +74,7 @@ def softmax_num_warps(
     """
     if warp_size is None:
         _, warp_size = detect_target()
+
     if warp_size >= 64:
         return 1 if block_size <= 2048 else 2
     return 4 if block_size <= 2048 else 8
@@ -88,6 +91,7 @@ def elementwise_num_warps(
     """
     if warp_size is None:
         _, warp_size = detect_target()
+
     if warp_size >= 64:
         return 1 if block_size <= 2048 else 2
     return 4 if block_size <= 2048 else 8
@@ -108,9 +112,12 @@ def conv2d_schedule(
         det_backend, det_warp = detect_target()
         backend = backend or det_backend
         warp_size = warp_size or det_warp
+
     backend = backend.lower()
+
     if backend == "maca":
         return (64, 64, 32, 4, 1)
+
     if backend == "cuda" and warp_size == 32:
         return (128, 128, 32, 4, 3)
     return (64, 64, 32, 4, 2)

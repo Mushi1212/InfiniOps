@@ -7,6 +7,7 @@ import ninetoothed.language as ntl
 from ninetoothed import Tensor
 
 _NINETOOTHED_DIR = str(Path(__file__).resolve().parents[2])
+
 if _NINETOOTHED_DIR not in sys.path:
     sys.path.insert(0, _NINETOOTHED_DIR)
 
@@ -50,6 +51,7 @@ def premake(dtype=None, bucket=0, block_size=2048):
         Tensor(2, other=float("-inf"), dtype=dtype),
         Tensor(2, dtype=dtype),
     )
+
     return arrangement, application, tensors
 
 
