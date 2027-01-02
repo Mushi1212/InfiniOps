@@ -7,6 +7,7 @@ from tests.utils import Payload, empty_strided, get_stream, randn_strided
 
 
 _SHAPE_CASES = (
+    ((3, 2049), None, None, False),
     ((), None, None, False),
     ((0,), None, None, False),
     ((13, 4), None, None, False),

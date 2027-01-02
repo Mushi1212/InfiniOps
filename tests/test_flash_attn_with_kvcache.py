@@ -1002,3 +1002,43 @@ def test_flash_attn_with_kvcache_mla_decode_requires_seqlens(
             stream=get_stream(q.device),
             implementation_index=implementation_index,
         )
+
+
+def test_flash_attn_with_kvcache_page_boundary(device, implementation_index):
+    if implementation_index != 9:
+        pytest.skip("requires the NineToothed provider")
+
+    lengths = (255, 256, 257)
+    q = torch.randn((3, 1, 4, 64), dtype=torch.float16, device=device)
+    k = torch.randn((6, 256, 2, 64), dtype=q.dtype, device=device)
+    v = torch.randn_like(k)
+    pages = torch.tensor([[4, 1], [3, 0], [5, 2]], device=device, dtype=torch.int32)
+    seq = torch.tensor(lengths, dtype=torch.int32, device=device)
+    out = torch.empty_like(q)
+    expected = _reference_decode(q.cpu(), k.cpu(), v.cpu(), lengths, pages.cpu())
+    infini.ops.flash_attn_with_kvcache(
+        q,
+        k,
+        v,
+        None,
+        None,
+        None,
+        None,
+        seq,
+        None,
+        None,
+        pages,
+        None,
+        None,
+        True,
+        (-1, -1),
+        0.0,
+        True,
+        0,
+        False,
+        out,
+        None,
+        stream=get_stream(q.device),
+        implementation_index=implementation_index,
+    )
+    torch.testing.assert_close(out.cpu(), expected, rtol=2e-3, atol=2e-3)

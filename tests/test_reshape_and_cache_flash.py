@@ -55,19 +55,26 @@ def test_reshape_and_cache_flash(
         expected_key_cache[block_idx, block_offset] = key[token_idx]
         expected_value_cache[block_idx, block_offset] = value[token_idx]
 
-    result = infini.ops.reshape_and_cache_flash(
-        key,
-        value,
-        slot_mapping,
-        k_scale,
-        v_scale,
-        "auto",
-        key_cache,
-        value_cache,
-        implementation_index=implementation_index,
-        stream=get_stream(key.device),
-    )
+    def invoke():
+        return infini.ops.reshape_and_cache_flash(
+            key,
+            value,
+            slot_mapping,
+            k_scale,
+            v_scale,
+            "auto",
+            key_cache,
+            value_cache,
+            implementation_index=implementation_index,
+            stream=get_stream(key.device),
+        )
 
+    if implementation_index == 9 and (cache_layout == "HND" or padded_source):
+        with pytest.raises(ValueError, match="does not support these parameters"):
+            invoke()
+        return
+
+    result = invoke()
     assert result is None
     torch.testing.assert_close(key_cache, expected_key_cache)
     torch.testing.assert_close(value_cache, expected_value_cache)
@@ -293,9 +300,7 @@ def test_reshape_and_cache_flash_mla_pair_rejected_off_cuda_family(
     value_cache = torch.randn((2, 4, 1, 512), dtype=torch.float16, device=device)
     scale = torch.ones((), dtype=torch.float32, device=device)
 
-    if device in ("cuda", "musa"):
-        # `cuda` covers the whole CUDA-family (NVIDIA, MetaX, Moore, ...);
-        # its kernels read each tensor with its own head size.
+    def invoke():
         infini.ops.reshape_and_cache_flash(
             key,
             value,
@@ -308,17 +313,59 @@ def test_reshape_and_cache_flash_mla_pair_rejected_off_cuda_family(
             implementation_index=implementation_index,
             stream=get_stream(key.device),
         )
+
+    # Native CUDA-family kernels use separate head sizes. The NineToothed
+    # provider copies equal-width rows only, including on CUDA and Moore.
+    if device in ("cuda", "musa") and implementation_index != 9:
+        invoke()
+        torch.testing.assert_close(key_cache[0, :2], key)
+        torch.testing.assert_close(value_cache[0, :2], value)
     else:
         with pytest.raises(ValueError, match="does not support these parameters"):
-            infini.ops.reshape_and_cache_flash(
-                key,
-                value,
-                slots,
-                scale,
-                scale,
-                "auto",
-                key_cache,
-                value_cache,
-                implementation_index=implementation_index,
-                stream=get_stream(key.device),
-            )
+            invoke()
+
+
+@pytest.mark.parametrize("tokens", (63, 64, 65))
+@pytest.mark.parametrize("layout", ("NHD", "HND"))
+def test_reshape_and_cache_flash_row_boundary(
+    device, implementation_index, tokens, layout
+):
+    key = torch.randn((tokens, 2, 64), dtype=torch.float16, device=device)
+    value = torch.randn_like(key)
+    # Reverse page order, skip one token and leave the last page partly unused.
+    indices = list(reversed(range(tokens)))
+    indices[1] = -1
+    slots = torch.tensor(indices, dtype=torch.int64, device=device)
+    scale = torch.ones((), dtype=torch.float32, device=device)
+
+    caches = [_make_cache(3, 32, 2, 64, layout, key.dtype, device) for _ in range(2)]
+    expected = [cache.clone() for cache in caches]
+
+    def write(index):
+        infini.ops.reshape_and_cache_flash(
+            key,
+            value,
+            slots,
+            scale,
+            scale,
+            "auto",
+            *caches,
+            implementation_index=index,
+            stream=get_stream(key.device),
+        )
+
+    if layout == "HND" and implementation_index == 9:
+        # Heads are separated by an entire page, not a single head vector.
+        with pytest.raises(ValueError, match="does not support these parameters"):
+            write(9)
+    else:
+        # With native support, exercise automatic fallback for HND.
+        write(None if implementation_index == 0 else implementation_index)
+        for token, slot in enumerate(indices):
+            if slot >= 0:
+                page, row = divmod(slot, 32)
+                expected[0][page, row] = key[token]
+                expected[1][page, row] = value[token]
+
+    for actual, reference in zip(caches, expected, strict=True):
+        torch.testing.assert_close(actual, reference, rtol=0, atol=0)

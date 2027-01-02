@@ -44,9 +44,6 @@ def test_fused_add_rms_norm(
     rtol,
     atol,
 ):
-    if implementation_index == 9 and shape[-1] > 1024:
-        pytest.skip("NineToothed FusedAddRmsNorm is a row fast path")
-
     input = randn_strided(shape, input_strides, dtype=dtype, device=device)
     residual = randn_strided(shape, residual_strides, dtype=dtype, device=device)
     weight = torch.randn(shape[-1], dtype=dtype, device=device) if has_weight else None
@@ -59,15 +56,23 @@ def test_fused_add_rms_norm(
         weight,
         epsilon,
     )
-    result = infini.ops.fused_add_rms_norm(
-        input,
-        residual,
-        weight,
-        epsilon,
-        implementation_index=implementation_index,
-        stream=get_stream(input.device),
-    )
 
+    def invoke():
+        return infini.ops.fused_add_rms_norm(
+            input,
+            residual,
+            weight,
+            epsilon,
+            implementation_index=implementation_index,
+            stream=get_stream(input.device),
+        )
+
+    if implementation_index == 9 and (shape[-1] > 8192 or shape[-1] % 16):
+        with pytest.raises(ValueError, match="does not support these parameters"):
+            invoke()
+        return
+
+    result = invoke()
     assert result is None
     torch.testing.assert_close(input, expected_input, rtol=rtol, atol=atol)
     torch.testing.assert_close(residual, expected_residual, rtol=rtol, atol=atol)
@@ -121,3 +126,28 @@ def _torch_fused_add_rms_norm(input, residual, weight, epsilon):
 
     residual.copy_(summed)
     input.copy_(normalized.to(input.dtype))
+
+
+@pytest.mark.parametrize("rows", (127, 128, 129, 512))
+def test_fused_add_rms_norm_automatic_rows(device, implementation_index, rows):
+    if implementation_index != 9:
+        pytest.skip("requires the NineToothed provider")
+
+    # Large prompts must retain the same rounding as explicit slot 9.
+    x = torch.randn((rows, 3584), dtype=torch.bfloat16, device=device)
+    residual = torch.randn_like(x)
+    weight = torch.randn(x.shape[-1], dtype=x.dtype, device=device)
+    reference = x.clone(), residual.clone()
+    _torch_fused_add_rms_norm(*reference, weight, 1e-6)
+    explicit = x.clone(), residual.clone()
+
+    for index, pair in ((implementation_index, explicit), (None, (x, residual))):
+        infini.ops.fused_add_rms_norm(
+            *pair, weight, 1e-6, implementation_index=index, stream=get_stream(x.device)
+        )
+
+        for result, expected in zip(pair, reference, strict=True):
+            torch.testing.assert_close(result, expected, rtol=2e-2, atol=1e-2)
+
+    torch.testing.assert_close(x, explicit[0], rtol=0, atol=0)
+    torch.testing.assert_close(residual, explicit[1], rtol=0, atol=0)

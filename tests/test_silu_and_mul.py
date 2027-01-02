@@ -134,3 +134,27 @@ def _torch_silu_and_mul(input, out):
     up = input[..., hidden_size:]
 
     return torch.mul(torch.nn.functional.silu(gate), up, out=out)
+
+
+@pytest.mark.parametrize("rows", (63, 64, 65))
+def test_silu_and_mul_row_boundary(device, implementation_index, rows):
+    x = torch.randn((rows, 2080), dtype=torch.float32, device=device)
+    gate, up = x.chunk(2, dim=-1)
+    expected = torch.nn.functional.silu(gate) * up
+
+    index = None if implementation_index == 0 else implementation_index
+    actual = _silu_and_mul(x, torch.empty_like(expected), index)
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("offset", (0, 1))
+def test_silu_and_mul_automatic_fallback(device, implementation_index, offset):
+    if implementation_index != 0:
+        pytest.skip("requires the native fallback")
+
+    # Exercise a padded row stride and a misaligned contiguous view.
+    storage = torch.randn((64, 130), dtype=torch.float32, device=device)
+    x = storage[:, :128] if not offset else storage.flatten()[1:8193].view(64, 128)
+    out = torch.empty((64, 64), dtype=x.dtype, device=device)
+    expected = _torch_silu_and_mul(x, torch.empty_like(out))
+    torch.testing.assert_close(_silu_and_mul(x, out, None), expected)

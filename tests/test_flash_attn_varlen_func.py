@@ -1124,3 +1124,43 @@ def test_flash_attn_varlen_func_mla_latent_prefill(
         block_table,
     )
     torch.testing.assert_close(out, expected, rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("length", (63, 64))
+def test_flash_attn_varlen_func_short_causal(device, implementation_index, length):
+    if implementation_index != 9:
+        pytest.skip("requires the NineToothed provider")
+
+    lengths = (1, length)
+    q = torch.randn((sum(lengths), 4, 64), device=device, dtype=torch.float16)
+    k = torch.randn((sum(lengths), 2, 64), device=device, dtype=q.dtype)
+    v = torch.randn_like(k)
+    cu = _cumulative_lengths(lengths, device)
+    out = torch.empty_like(q)
+    infini.ops.flash_attn_varlen_func(
+        q,
+        k,
+        v,
+        cu,
+        cu,
+        None,
+        None,
+        length,
+        length,
+        0.0,
+        0.125,
+        True,
+        (-1, -1),
+        0.0,
+        False,
+        False,
+        out,
+        None,
+        None,
+        stream=get_stream(q.device),
+        implementation_index=implementation_index,
+    )
+    expected = _reference_varlen_attention(
+        q, k, v, lengths, lengths, 0.125, True, (-1, -1)
+    )
+    torch.testing.assert_close(out, expected, rtol=2e-3, atol=2e-3)

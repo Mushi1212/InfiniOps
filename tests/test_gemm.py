@@ -239,3 +239,15 @@ def test_aten_external_stream(device, implementation_index):
     finally:
         accelerator.synchronize()
     torch.testing.assert_close(snapshot, reference, rtol=1e-4, atol=1e-5)
+
+
+def test_gemm_single_row_transposed_weight(device, implementation_index):
+    if device != "musa" or implementation_index != 9:
+        pytest.skip("requires the Moore NineToothed provider")
+
+    x = torch.randn((1, 1024), dtype=torch.bfloat16, device=device)
+    weight = torch.randn((128, 1024), dtype=x.dtype, device=device)
+    out = torch.empty((1, 128), dtype=x.dtype, device=device)
+    expected = (x.cpu().float() @ weight.cpu().float().T).to(x.dtype)
+    _gemm(x, weight.T, None, 1, 0, False, False, out, implementation_index)
+    torch.testing.assert_close(out.cpu(), expected, rtol=1e-2, atol=1e-2)

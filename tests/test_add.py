@@ -342,3 +342,18 @@ def test_aten_to_native_submission_order(device, queue):
         timeout=180,
     )
     assert child.returncode == 0, child.stdout + child.stderr
+
+
+@pytest.mark.parametrize("rows", (63, 64, 65))
+def test_add_row_broadcast_boundary(device, implementation_index, rows):
+    # Use a partial final tile and a non-unit multiplier.
+    x = torch.randn((rows, 1040), dtype=torch.float32, device=device)
+    bias = torch.randn((1040,), dtype=x.dtype, device=device)
+    expected = torch.add(x, bias, alpha=0.5)
+
+    index = None if implementation_index == 0 else implementation_index
+    out = torch.empty_like(x)
+    infini.ops.add(
+        x, bias, 0.5, out, stream=get_stream(x.device), implementation_index=index
+    )
+    torch.testing.assert_close(out, expected)

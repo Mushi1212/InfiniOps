@@ -92,3 +92,30 @@ def _convolution(
     )
 
     return out
+
+
+@pytest.mark.parametrize("with_bias", (True, False))
+def test_convolution_nonoverlapping_patches(device, implementation_index, with_bias):
+    if implementation_index != 9:
+        pytest.skip("requires the NineToothed provider")
+
+    x = torch.randn((1, 3, 28, 42), dtype=torch.float16, device=device)
+    weight = torch.randn((32, 3, 14, 14), dtype=x.dtype, device=device)
+    bias = torch.randn(32, dtype=x.dtype, device=device) if with_bias else None
+    out = torch.empty((1, 32, 2, 3), dtype=x.dtype, device=device)
+    expected = torch.nn.functional.conv2d(x, weight, bias, stride=14)
+    infini.ops.convolution(
+        x,
+        weight,
+        bias,
+        [14, 14],
+        [0, 0],
+        [1, 1],
+        False,
+        [0, 0],
+        1,
+        out,
+        stream=get_stream(x.device),
+        implementation_index=implementation_index,
+    )
+    torch.testing.assert_close(out, expected, rtol=1e-2, atol=1e-2)
