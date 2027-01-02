@@ -3,11 +3,12 @@
 
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
 #include <string>
 
 #include "base/reshape_and_cache_flash.h"
+#include "common/operator_check.h"
 #include "data_type.h"
+#include "ninetoothed/dispatch_policy.h"
 #include "ninetoothed/tensor.h"
 #include "reshape_and_cache_flash/infini_ops_ninetoothed_reshape_and_cache_flash.h"
 #if defined(WITH_MOORE) || defined(WITH_METAX)
@@ -88,11 +89,8 @@ class NineToothedReshapeAndCacheFlashImpl : public ReshapeAndCacheFlash {
                                     mapping, unit);
     int rc;
 #if defined(WITH_MOORE) || defined(WITH_METAX)
-    constexpr Tensor::Size kMinMetaxTokens = 64;
     // A linear slot addresses the entire cache only when pages have no gaps.
-    if ((key.device().type() == Device::Type::kMoore ||
-         (key.device().type() == Device::Type::kMetax &&
-          num_tokens_ >= kMinMetaxTokens)) &&
+    if (ninetoothed::UseFlatCache(key.device().type(), num_tokens_) &&
         width != 0 && (width & (width - 1)) == 0 &&
         num_tokens_ <= std::numeric_limits<std::int32_t>::max() / width &&
         key_cache.IsContiguous() && value_cache.IsContiguous() &&
@@ -121,7 +119,8 @@ class NineToothedReshapeAndCacheFlashImpl : public ReshapeAndCacheFlash {
           ninetoothed::DataTypeIndex(dtype_));
     }
     if (rc != 0)
-      throw std::runtime_error("NineToothed cache scatter launch failed");
+      return INFINI_OPS_FAILURE(
+          "NineToothed `ReshapeAndCacheFlash` launch failed", rc);
   }
 };
 

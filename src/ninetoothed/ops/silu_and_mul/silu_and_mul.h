@@ -3,10 +3,11 @@
 
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
 
 #include "base/silu_and_mul.h"
+#include "common/operator_check.h"
 #include "data_type.h"
+#include "ninetoothed/dispatch_policy.h"
 #include "ninetoothed/tensor.h"
 #include "silu_and_mul/infini_ops_ninetoothed_silu_and_mul.h"
 #ifdef WITH_METAX
@@ -62,12 +63,9 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
     }
     int rc;
 #ifdef WITH_METAX
-    // Keep the flat kernel for small batches where row tiling costs more.
-    constexpr Tensor::Size kMinTiledRows = 64;
     const auto rows = output_size_ / hidden_size_;
-    if (input.device().type() == Device::Type::kMetax &&
-        rows >= kMinTiledRows) {
-      // Each packed row is [gate | up]. Both views share the same row stride.
+    if (ninetoothed::UseRowTiles(input.device().type(), rows)) {
+      // Each packed row is `[gate | up]`. Both views share the same row stride.
       std::uint64_t shape[] = {rows, hidden_size_};
       const auto width = static_cast<std::int64_t>(hidden_size_);
       std::int64_t input_strides[] = {2 * width, 1};
@@ -87,7 +85,7 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
       std::int64_t stride = 1;
       auto width = static_cast<std::int32_t>(hidden_size_);
       // Compute the fixed-point reciprocal once per launch. The bounds in
-      // supports() keep the product with each output index within int64_t.
+      // `supports()` keep the product with each output index within `int64_t`.
       std::int64_t reciprocal = (std::int64_t{1} << 32) / width;
       rc = launch_infini_ops_ninetoothed_silu_and_mul(
           stream_,
@@ -99,7 +97,7 @@ class NineToothedSiluAndMulImpl : public SiluAndMul {
           ninetoothed::DataTypeIndex(out.dtype()));
     }
     if (rc != 0)
-      throw std::runtime_error("NineToothed silu_and_mul launch failed");
+      return INFINI_OPS_FAILURE("NineToothed `SiluAndMul` launch failed", rc);
   }
 };
 

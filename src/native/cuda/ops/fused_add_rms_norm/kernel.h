@@ -1,10 +1,9 @@
 #ifndef INFINI_OPS_CUDA_FUSED_ADD_RMS_NORM_KERNEL_H_
 #define INFINI_OPS_CUDA_FUSED_ADD_RMS_NORM_KERNEL_H_
 
-#include <cassert>
 #include <cstdint>
-#include <limits>
 #include <optional>
+#include <type_traits>
 
 #include "base/fused_add_rms_norm.h"
 #include "data_type.h"
@@ -21,43 +20,12 @@ class CudaFusedAddRmsNorm : public FusedAddRmsNorm {
   using FusedAddRmsNorm::FusedAddRmsNorm;
 
   static bool supports(const Config& config, Tensor input, Tensor residual,
-                       const std::optional<Tensor> weight, float) {
-    if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
-                  Backend::kDeviceType == Device::Type::kNvidia ||
-                  Backend::kDeviceType == Device::Type::kMoore ||
-                  Backend::kDeviceType == Device::Type::kIluvatar) {
-      if (config.implementation_index() == Config::kAutomaticImplementation &&
-          detail::ListContains(
-              static_cast<std::size_t>(9),
-              typename ActiveImplementations<FusedAddRmsNorm,
-                                             Backend::kDeviceType>::type{})) {
-        const auto dim = input.size(-1);
-        const auto num_tokens = dim == 0 ? 0 : input.numel() / dim;
-        const bool dtype_supported = input.dtype() == DataType::kFloat16 ||
-                                     input.dtype() == DataType::kBFloat16 ||
-                                     input.dtype() == DataType::kFloat32;
-        const bool stride_ok = input.ndim() >= 2 && input.stride(-1) == 1 &&
-                               residual.stride(-1) == 1 &&
-                               input.stride(input.ndim() - 2) > 0 &&
-                               residual.stride(residual.ndim() - 2) > 0 &&
-                               (input.stride(input.ndim() - 2) % 16) == 0 &&
-                               (residual.stride(residual.ndim() - 2) % 16) == 0;
-        const bool ptr_ok =
-            (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(residual.data()) % 16) == 0 &&
-            (!weight.has_value() ||
-             (weight->ndim() == 1 && weight->size(0) == dim &&
-              weight->stride(0) == 1 &&
-              (reinterpret_cast<std::uintptr_t>(weight->data()) % 16) == 0));
-        const bool nt_supported =
-            input.shape() == residual.shape() && dim > 0 && dim <= 8192 &&
-            (dim % 16) == 0 && num_tokens > 0 &&
-            num_tokens <= static_cast<Tensor::Size>(
-                              std::numeric_limits<uint32_t>::max()) &&
-            dtype_supported && input.dtype() == residual.dtype() &&
-            (!weight.has_value() || weight->dtype() == input.dtype()) &&
-            stride_ok && ptr_ok;
-        if (nt_supported) return false;
+                       const std::optional<Tensor> weight, float epsilon) {
+    using Provider =
+        ::infini::ops::Operator<FusedAddRmsNorm, Backend::kDeviceType, 9>;
+    if constexpr (std::is_base_of_v<FusedAddRmsNorm, Provider>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation) {
+        return !Provider::supports(input, residual, weight, epsilon);
       }
     }
     return true;

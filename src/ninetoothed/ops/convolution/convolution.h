@@ -1,13 +1,12 @@
 #ifndef INFINI_OPS_NINETOOTHED_CONVOLUTION_H_
 #define INFINI_OPS_NINETOOTHED_CONVOLUTION_H_
 
-#include <cassert>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <vector>
 
 #include "base/convolution.h"
+#include "common/operator_check.h"
 #include "convolution/infini_ops_ninetoothed_convolution.h"
 #include "data_type.h"
 #include "ninetoothed/tensor.h"
@@ -54,8 +53,8 @@ class NineToothedConvolutionImpl : public Convolution {
     }
     if (ninetoothed::DataTypeIndex(input.dtype()) < 0) return false;
     if (bias.has_value() && bias->dtype() != input.dtype()) return false;
-    // Require contiguous weight so [C_out, C_in, kH, kW] flattens cleanly to
-    // [C_out, K].
+    // Require contiguous weight so `[C_out, C_in, kH, kW]` flattens cleanly to
+    // `[C_out, K]`.
     const auto& ws = weight.shape();
     const auto& wst = weight.strides();
     if (wst.size() == 4) {
@@ -76,9 +75,12 @@ class NineToothedConvolutionImpl : public Convolution {
                   const std::vector<int64_t> dilation, const bool transposed,
                   const std::vector<int64_t> output_padding,
                   const int64_t groups, Tensor out) const override {
-    assert(supports(input, weight, bias, stride, padding, dilation, transposed,
-                    output_padding, groups, out) &&
-           "NineToothed `Convolution` received unsupported arguments");
+#ifndef NDEBUG
+    if (!supports(input, weight, bias, stride, padding, dilation, transposed,
+                  output_padding, groups, out))
+      return INFINI_OPS_FAILURE(
+          "NineToothed `Convolution` received unsupported arguments", -1);
+#endif
 
     const std::uint64_t n = static_cast<std::uint64_t>(input.size(0));
     const std::uint64_t c_in = static_cast<std::uint64_t>(input.size(1));
@@ -131,14 +133,16 @@ class NineToothedConvolutionImpl : public Convolution {
     ninetoothed::Tensor out_tensor(out);
 
     const int dtype_index = ninetoothed::DataTypeIndex(out.dtype());
-    assert(dtype_index >= 0 &&
-           "NineToothed `Convolution` supports only float16, bfloat16, and "
-           "float32");
+    if (dtype_index < 0)
+      return INFINI_OPS_FAILURE("Unsupported `Convolution` data type",
+                                dtype_index);
 
     auto result = launch_infini_ops_ninetoothed_convolution(
         static_cast<NineToothedStream>(stream_), input_tensor, weight_tensor,
         bias_tensor, has_bias_tensor, out_tensor, dtype_index);
-    assert(result == 0 && "NineToothed `Convolution` launch failed");
+    if (result != 0)
+      return INFINI_OPS_FAILURE("NineToothed `Convolution` launch failed",
+                                result);
   }
 };
 

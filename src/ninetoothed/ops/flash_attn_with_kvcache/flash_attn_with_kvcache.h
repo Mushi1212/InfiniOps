@@ -1,8 +1,6 @@
 #ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_WITH_KVCACHE_H_
 
-#include <cassert>
-#include <stdexcept>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -10,10 +8,10 @@
 #include <vector>
 
 #include "base/flash_attn_with_kvcache.h"
+#include "common/operator_check.h"
 #include "flash_attn_with_kvcache/infini_ops_ninetoothed_flash_attn_with_kvcache.h"
 #include "operator.h"
 #if defined(WITH_ASCEND)
-#include <stdexcept>
 #include "ascend_vision_fa/infini_ops_ninetoothed_ascend_vision_fa.h"
 #include "native/ascend/workspace_pool_.h"
 #endif
@@ -80,7 +78,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                  window_size[1] == -1 && q.dtype() == DataType::kBFloat16 &&
                  q.shape() == k_cache.shape() && q.shape() == v_cache.shape() &&
                  packed(q) && packed(k_cache) && packed(v_cache) &&
-                 out.IsContiguous() && reinterpret_cast<uintptr_t>(out.data()) % 16 == 0;
+                 out.IsContiguous() &&
+                 reinterpret_cast<uintptr_t>(out.data()) % 16 == 0;
         }
       }
 #endif
@@ -191,7 +190,6 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     return required_workspace_bytes_;
   }
 
-
   void operator()(const Tensor, Tensor, Tensor, const std::optional<Tensor>,
                   const std::optional<Tensor>, const std::optional<Tensor>,
                   const std::optional<Tensor>, const int64_t,
@@ -201,8 +199,9 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
                   const std::vector<int64_t>, const double, const bool,
                   const int64_t, const bool, Tensor,
                   std::optional<Tensor>) const override {
-    assert(false &&
-           "NineToothed FlashAttnWithKvcache requires cache_seqlens tensor");
+    return INFINI_OPS_FAILURE(
+        "NineToothed `FlashAttnWithKvcache` requires a `cache_seqlens` tensor",
+        -1);
   }
 
   void operator()(const Tensor q, Tensor k_cache, Tensor v_cache,
@@ -253,10 +252,12 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         }
         auto& arena = ascend::GetWorkspacePool().Ensure(
             stream_, vision_fa_workspace(), "vision_fa");
-        const int rc = launch_vision_fa(
-            stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
-            arena.buf, B, q.size(1), H, D, strides, scale);
-        if (rc != 0) throw std::runtime_error("Ascend vision FlashAttention launch failed");
+        const int rc = launch_vision_fa(stream_, q.data(), k_cache.data(),
+                                        v_cache.data(), out.data(), arena.buf,
+                                        B, q.size(1), H, D, strides, scale);
+        if (rc != 0)
+          return INFINI_OPS_FAILURE(
+              "Ascend vision FlashAttention launch failed", rc);
         return;
       }
     }
@@ -269,8 +270,8 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
 
     const int rc = launch_infini_ops_ninetoothed_flash_attn_with_kvcache(
         stream_, q.data(), k_cache.data(), v_cache.data(), out.data(),
-        cache_seqlens ? cache_seqlens->data() : nullptr, bt_ptr, workspace_, workspace_size_in_bytes_,
-        B, H, H_KV, D, dtype_code,
+        cache_seqlens ? cache_seqlens->data() : nullptr, bt_ptr, workspace_,
+        workspace_size_in_bytes_, B, H, H_KV, D, dtype_code,
         static_cast<int32_t>(q.strides()[0]),
         static_cast<int32_t>(q.strides()[2]),
         static_cast<int32_t>(k_cache.strides()[0]),
@@ -280,10 +281,11 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
         static_cast<int32_t>(v_cache.strides()[1]),
         static_cast<int32_t>(v_cache.strides()[2]),
         static_cast<int32_t>(out.strides()[0]),
-        static_cast<int32_t>(out.strides()[2]), scale, has_bt,
-        stride_bt_b, page_size);
-    if (rc != 0) throw std::runtime_error("NineToothed FlashAttention launch failed");
-    (void)rc;
+        static_cast<int32_t>(out.strides()[2]), scale, has_bt, stride_bt_b,
+        page_size);
+    if (rc != 0)
+      return INFINI_OPS_FAILURE(
+          "NineToothed `FlashAttnWithKvcache` launch failed", rc);
   }
 
  private:
@@ -298,8 +300,10 @@ class NineToothedFlashAttnWithKvcache : public FlashAttnWithKvcache {
     const std::size_t d = q.size(3);
     if (bh == 0 || d == 0) return 0;
     const std::size_t num_splits = (bh <= 32) ? 16U : 8U;
-    const std::size_t mid_o_bytes = AlignUp256(bh * num_splits * d * sizeof(float));
-    const std::size_t mid_ml_bytes = AlignUp256(bh * num_splits * sizeof(float));
+    const std::size_t mid_o_bytes =
+        AlignUp256(bh * num_splits * d * sizeof(float));
+    const std::size_t mid_ml_bytes =
+        AlignUp256(bh * num_splits * sizeof(float));
     return mid_o_bytes + 2U * mid_ml_bytes;
   }
 

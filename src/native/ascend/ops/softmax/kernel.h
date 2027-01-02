@@ -61,9 +61,9 @@ class Operator<Softmax, Device::Type::kAscend> : public Softmax {
     auto t_out = out_cache_.get(out.data());
 
     if (!executor_) {
-      ascend::CheckAcl(
-          aclnnSoftmaxGetWorkspaceSize(t_in, dim_, t_out, &ws_size_, &executor_),
-          "Softmax workspace query");
+      ascend::CheckAcl(aclnnSoftmaxGetWorkspaceSize(t_in, dim_, t_out,
+                                                    &ws_size_, &executor_),
+                       "Softmax workspace query");
       aclSetAclOpExecutorRepeatable(executor_);
     } else {
       ascend::CheckAcl(aclSetInputTensorAddr(executor_, 0, t_in,

@@ -1,8 +1,6 @@
 #ifndef INFINI_OPS_MOORE_LAYER_NORM_KERNEL_H_
 #define INFINI_OPS_MOORE_LAYER_NORM_KERNEL_H_
 
-#include <utility>
-
 // clang-format off
 #include <musa_runtime.h>
 // clang-format on

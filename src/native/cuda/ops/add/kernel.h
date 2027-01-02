@@ -4,8 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "base/add.h"
@@ -22,53 +22,11 @@ template <typename Backend>
 class CudaAdd : public Add {
  public:
   static bool supports(const Config& config, const Tensor input,
-                       const Tensor other, double, Tensor out) {
-    if constexpr (Backend::kDeviceType == Device::Type::kMetax ||
-                  Backend::kDeviceType == Device::Type::kNvidia ||
-                  Backend::kDeviceType == Device::Type::kMoore ||
-                  Backend::kDeviceType == Device::Type::kIluvatar) {
-      if (config.implementation_index() == Config::kAutomaticImplementation &&
-          detail::ListContains(
-              static_cast<std::size_t>(9),
-              typename ActiveImplementations<Add,
-                                             Backend::kDeviceType>::type{})) {
-        const bool dtype_ok = input.dtype() == DataType::kFloat16 ||
-                              input.dtype() == DataType::kBFloat16 ||
-                              input.dtype() == DataType::kFloat32;
-        const auto n = out.numel();
-        const bool base_ok =
-            out.IsContiguous() && input.dtype() == other.dtype() &&
-            input.dtype() == out.dtype() && dtype_ok && n > 0 &&
-            n <= std::numeric_limits<int32_t>::max() &&
-            (reinterpret_cast<std::uintptr_t>(input.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(other.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(out.data()) % 16) == 0;
-        if (base_ok) {
-          const bool flat_ok =
-              (input.IsContiguous() || input.ndim() == 3) &&
-              input.shape() == out.shape() && other.shape() == out.shape() &&
-              other.IsContiguous() &&
-              ((n + 1023) / 1024) <= static_cast<Tensor::Size>(
-                                         std::numeric_limits<uint32_t>::max());
-          bool bcast_ok = false;
-          if (!flat_ok && input.IsContiguous() && out.ndim() >= 2 &&
-              input.shape() == out.shape() && other.ndim() > 0 &&
-              other.IsContiguous()) {
-            const auto c = out.size(-1);
-            if (c > 0 && (c % 16) == 0 &&
-                c <= static_cast<Tensor::Size>(
-                         std::numeric_limits<int32_t>::max()) &&
-                other.size(-1) == c && other.numel() == c) {
-              const auto num_rows = n / c;
-              bcast_ok = num_rows > 0 &&
-                         num_rows <= static_cast<Tensor::Size>(
-                                         std::numeric_limits<uint32_t>::max());
-            }
-          }
-          if (flat_ok || bcast_ok) {
-            return false;
-          }
-        }
+                       const Tensor other, double alpha, Tensor out) {
+    using Provider = ::infini::ops::Operator<Add, Backend::kDeviceType, 9>;
+    if constexpr (std::is_base_of_v<Add, Provider>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation) {
+        return !Provider::supports(input, other, alpha, out);
       }
     }
     return true;

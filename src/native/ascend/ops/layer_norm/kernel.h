@@ -21,7 +21,8 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
  public:
   static bool supports(const Tensor input, const Tensor weight,
                        const std::optional<Tensor> bias, float, Tensor out) {
-    if (input.ndim() < 1 || weight.ndim() != 1 || input.shape() != out.shape()) {
+    if (input.ndim() < 1 || weight.ndim() != 1 ||
+        input.shape() != out.shape()) {
       return false;
     }
     if (input.shape().back() != weight.shape()[0]) return false;
@@ -73,8 +74,8 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
     aclOpExecutor* executor = nullptr;
     ascend::CheckAcl(
         aclnnLayerNormGetWorkspaceSize(t_in, norm_shape, t_weight, t_bias,
-                                       static_cast<double>(eps), t_out,
-                                       nullptr, nullptr, &ws_size, &executor),
+                                       static_cast<double>(eps), t_out, nullptr,
+                                       nullptr, &ws_size, &executor),
         "LayerNorm workspace query");
     aclDestroyIntArray(norm_shape);
     auto& arena =

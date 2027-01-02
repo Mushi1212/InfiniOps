@@ -3,12 +3,11 @@
 
 #ifdef WITH_MOORE
 
-#include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <optional>
 
 #include "base/gemm.h"
+#include "common/operator_check.h"
 #include "gemm/infini_ops_ninetoothed_gemm.h"
 
 namespace infini::ops {
@@ -84,11 +83,8 @@ class Operator<Gemm, Device::Type::kMoore, 9> : public Gemm {
     const int status = launch_infini_ops_ninetoothed_gemm(
         stream_, a.data(), b.data(), y.data(), static_cast<int>(n_),
         static_cast<int>(k_), partial);
-    if (status != 0) {
-      std::cerr << "NineToothed GEMM launch failed with status " << status
-                << '\n';
-      std::abort();
-    }
+    if (status != 0)
+      return INFINI_OPS_FAILURE("NineToothed `Gemm` launch failed", status);
   }
 };
 

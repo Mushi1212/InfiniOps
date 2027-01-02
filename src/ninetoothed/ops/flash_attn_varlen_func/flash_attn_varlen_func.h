@@ -1,13 +1,13 @@
 #ifndef INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_H_
 #define INFINI_OPS_NINETOOTHED_FLASH_ATTN_VARLEN_FUNC_H_
 
-#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <optional>
 #include <vector>
 
 #include "base/flash_attn_varlen_func.h"
+#include "common/operator_check.h"
 #include "flash_attn_varlen_func/infini_ops_ninetoothed_flash_attn_varlen_func.h"
 #include "operator.h"
 
@@ -128,8 +128,8 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
     const void* bt_ptr = has_bt ? block_table->data() : nullptr;
     const int32_t stride_bt_b =
         has_bt ? static_cast<int32_t>(block_table->strides()[0]) : 0;
-    const int32_t page_size =
-        has_bt ? static_cast<int32_t>(k.size(1)) : static_cast<int32_t>(k.size(0));
+    const int32_t page_size = has_bt ? static_cast<int32_t>(k.size(1))
+                                     : static_cast<int32_t>(k.size(0));
 
     const int32_t stride_kb = has_bt ? static_cast<int32_t>(k.strides()[0]) : 0;
     const int32_t stride_ks =
@@ -143,18 +143,17 @@ class NineToothedFlashAttnVarlenFunc : public FlashAttnVarlenFunc {
         static_cast<int32_t>(has_bt ? v.strides()[2] : v.strides()[1]);
 
     const int rc = launch_infini_ops_ninetoothed_flash_attn_varlen_func(
-        stream_, q.data(), k.data(), v.data(), out.data(),
-        cu_seqlens_q.data(), cu_seqlens_k.data(), bt_ptr,
-        B, H, H_KV, D, dtype_code, static_cast<int32_t>(max_seqlen_q),
+        stream_, q.data(), k.data(), v.data(), out.data(), cu_seqlens_q.data(),
+        cu_seqlens_k.data(), bt_ptr, B, H, H_KV, D, dtype_code,
+        static_cast<int32_t>(max_seqlen_q),
         static_cast<int32_t>(q.strides()[0]),
-        static_cast<int32_t>(q.strides()[1]),
-        stride_kb, stride_ks, stride_kh,
-        stride_vb, stride_vs, stride_vh,
-        static_cast<int32_t>(out.strides()[0]),
-        static_cast<int32_t>(out.strides()[1]),
-        has_bt, stride_bt_b, page_size, scale);
-    assert(rc == 0);
-    (void)rc;
+        static_cast<int32_t>(q.strides()[1]), stride_kb, stride_ks, stride_kh,
+        stride_vb, stride_vs, stride_vh, static_cast<int32_t>(out.strides()[0]),
+        static_cast<int32_t>(out.strides()[1]), has_bt, stride_bt_b, page_size,
+        scale);
+    if (rc != 0)
+      return INFINI_OPS_FAILURE(
+          "NineToothed `FlashAttnVarlenFunc` launch failed", rc);
   }
 };
 

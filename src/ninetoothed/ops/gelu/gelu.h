@@ -1,12 +1,11 @@
 #ifndef INFINI_OPS_NINETOOTHED_GELU_H_
 #define INFINI_OPS_NINETOOTHED_GELU_H_
 
-#include <cassert>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 
 #include "base/gelu.h"
+#include "common/operator_check.h"
 #include "data_type.h"
 #include "gelu/infini_ops_ninetoothed_gelu.h"
 #include "ninetoothed/tensor.h"
@@ -32,8 +31,11 @@ class NineToothedGeluImpl : public Gelu {
 
   void operator()(const Tensor input, const std::string approximate,
                   Tensor out) const override {
-    assert(supports(input, approximate, out) &&
-           "NineToothed `Gelu` received unsupported arguments");
+#ifndef NDEBUG
+    if (!supports(input, approximate, out))
+      return INFINI_OPS_FAILURE(
+          "NineToothed `Gelu` received unsupported arguments", -1);
+#endif
     if (out.numel() == 0) return;
 
     std::uint64_t shape_1d[1] = {static_cast<std::uint64_t>(out.numel())};
@@ -49,7 +51,8 @@ class NineToothedGeluImpl : public Gelu {
     auto result = launch_infini_ops_ninetoothed_gelu(
         static_cast<NineToothedStream>(stream_), in_t, out_t, dtype_index,
         mode);
-    assert(result == 0 && "NineToothed `Gelu` launch failed");
+    if (result != 0)
+      return INFINI_OPS_FAILURE("NineToothed `Gelu` launch failed", result);
   }
 };
 

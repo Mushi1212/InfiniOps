@@ -1,12 +1,11 @@
 #ifndef INFINI_OPS_NINETOOTHED_SOFTMAX_H_
 #define INFINI_OPS_NINETOOTHED_SOFTMAX_H_
 
-#include <cassert>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 
 #include "base/softmax.h"
+#include "common/operator_check.h"
 #include "data_type.h"
 #include "ninetoothed/tensor.h"
 #include "softmax/infini_ops_ninetoothed_softmax.h"
@@ -30,8 +29,8 @@ class NineToothedSoftmaxImpl : public Softmax {
     if (input.dtype() != out.dtype()) return false;
     if (dtype.has_value() && *dtype != out.dtype()) return false;
     if (ninetoothed::DataTypeIndex(out.dtype()) < 0) return false;
-    // Require contiguous tensors so leading dims flatten cleanly into [rows,
-    // dim_size].
+    // Require contiguous tensors so leading dimensions flatten into
+    // `[rows, dim_size]`.
     auto is_contiguous = [](const Tensor& t) {
       const auto& sh = t.shape();
       const auto& st = t.strides();
@@ -49,8 +48,11 @@ class NineToothedSoftmaxImpl : public Softmax {
   void operator()(const Tensor input, const int64_t dim,
                   const std::optional<DataType> dtype,
                   Tensor out) const override {
-    assert(supports(input, dim, dtype, out) &&
-           "NineToothed `Softmax` received unsupported arguments");
+#ifndef NDEBUG
+    if (!supports(input, dim, dtype, out))
+      return INFINI_OPS_FAILURE(
+          "NineToothed `Softmax` received unsupported arguments", -1);
+#endif
     if (out.numel() == 0) return;
 
     const std::uint64_t cols = static_cast<std::uint64_t>(dim_size_);
@@ -68,7 +70,8 @@ class NineToothedSoftmaxImpl : public Softmax {
     }
 
     const int dtype_index = ninetoothed::DataTypeIndex(out.dtype());
-    assert(dtype_index >= 0);
+    if (dtype_index < 0)
+      return INFINI_OPS_FAILURE("Unsupported `Softmax` data type", dtype_index);
 
     ninetoothed::Tensor input_tensor(const_cast<void*>(input.data()), shape_2d,
                                      strides_2d);
@@ -78,7 +81,8 @@ class NineToothedSoftmaxImpl : public Softmax {
     auto result = launch_infini_ops_ninetoothed_softmax(
         static_cast<NineToothedStream>(stream_), input_tensor, out_tensor,
         dtype_index, bucket);
-    assert(result == 0 && "NineToothed `Softmax` launch failed");
+    if (result != 0)
+      return INFINI_OPS_FAILURE("NineToothed `Softmax` launch failed", result);
   }
 };
 

@@ -16,6 +16,7 @@
 #include "aclnnop/aclnn_incre_flash_attention_v4.h"
 #include "aclnnop/aclnn_prompt_flash_attention_v3.h"
 #include "base/flash_attn_with_kvcache.h"
+#include "common/operator_check.h"
 #include "native/ascend/common.h"
 #include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
@@ -222,13 +223,18 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
                   const std::vector<int64_t>& window_size, double softcap,
                   int64_t num_splits, bool return_softmax_lse, const Tensor out,
                   const std::optional<Tensor>& softmax_lse) {
+#ifndef NDEBUG
     const bool dense_prompt = !block_table.has_value() && q.size(1) > 1;
-    assert((dense_prompt ||
-            (q.size(1) == 1 && q.IsContiguous() &&
-             k_cache.IsContiguous() && v_cache.IsContiguous())) &&
-           out.IsContiguous() &&
-           "Ascend `FlashAttnWithKvcache`: decode requires single-token "
-           "contiguous tensors; dense prompt requires contiguous output");
+    if (!out.IsContiguous() ||
+        (!dense_prompt &&
+         (q.size(1) != 1 || !q.IsContiguous() || !k_cache.IsContiguous() ||
+          !v_cache.IsContiguous()))) {
+      INFINI_OPS_FAILURE(
+          "Ascend `FlashAttnWithKvcache` requires a contiguous output and "
+          "contiguous single-token decode inputs",
+          -1);
+    }
+#endif
     assert(!k.has_value() && !v.has_value() && !rotary_cos.has_value() &&
            !rotary_sin.has_value() && !cache_batch_idx.has_value() &&
            !cache_leftpad.has_value() && !alibi_slopes.has_value() &&
@@ -335,10 +341,10 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
     uint64_t workspace_size = 0;
     ascend::CheckAcl(
         aclnnIncreFlashAttentionV4GetWorkspaceSize(
-            t_query, key_list, value_list, nullptr, nullptr,
-            actual_seq_lengths, nullptr, nullptr, nullptr, nullptr, nullptr,
-            nullptr, nullptr, t_block_table, nullptr, num_heads, scale, layout,
-            num_kv_heads, block_size, 0, t_out, &workspace_size, &executor),
+            t_query, key_list, value_list, nullptr, nullptr, actual_seq_lengths,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+            t_block_table, nullptr, num_heads, scale, layout, num_kv_heads,
+            block_size, 0, t_out, &workspace_size, &executor),
         "Ascend `FlashAttnWithKvcache` workspace query");
 
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size);
@@ -369,9 +375,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
     uint64_t workspace_size = 0;
     ascend::CheckAcl(
         aclnnPromptFlashAttentionV3GetWorkspaceSize(
-            t_query, t_key.get(), t_value.get(), nullptr, nullptr, nullptr, nullptr,
-            nullptr, nullptr, nullptr, nullptr, nullptr, num_heads, scale,
-            std::numeric_limits<int32_t>::max(),
+            t_query, t_key.get(), t_value.get(), nullptr, nullptr, nullptr,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, num_heads,
+            scale, std::numeric_limits<int32_t>::max(),
             std::numeric_limits<int32_t>::max(), layout, num_kv_heads, 0, 0,
             t_out, &workspace_size, &executor),
         "Ascend `FlashAttnWithKvcache` dense prompt workspace query");

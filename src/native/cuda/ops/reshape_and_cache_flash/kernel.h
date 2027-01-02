@@ -3,8 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <string>
+#include <type_traits>
 
 #include "base/reshape_and_cache_flash.h"
 #include "data_type.h"
@@ -37,41 +37,12 @@ class CudaReshapeAndCacheFlash : public ReshapeAndCacheFlash {
         !(key.shape() == value.shape() || MlaLatentPair(key, value))) {
       return false;
     }
-    if constexpr (Backend::kDeviceType == Device::Type::kNvidia ||
-                  Backend::kDeviceType == Device::Type::kMetax ||
-                  Backend::kDeviceType == Device::Type::kMoore ||
-                  Backend::kDeviceType == Device::Type::kIluvatar) {
-      if (config.implementation_index() == Config::kAutomaticImplementation &&
-          detail::ListContains(
-              static_cast<std::size_t>(9),
-              typename ActiveImplementations<ReshapeAndCacheFlash,
-                                             Backend::kDeviceType>::type{})) {
-        const auto num_tokens = slots.size(0);
-        const auto head_size = key.size(2);
-        const auto total_elems = key.size(1) * head_size;
-        const bool nt_ok =
-            key.shape() == value.shape() &&
-            num_tokens <= static_cast<Tensor::Size>(
-                              std::numeric_limits<uint32_t>::max()) &&
-            total_elems > 0 && (total_elems % 16) == 0 &&
-            total_elems <= static_cast<Tensor::Size>(
-                               std::numeric_limits<int32_t>::max()) &&
-            static_cast<std::size_t>(key.stride(1)) == head_size &&
-            static_cast<std::size_t>(value.stride(1)) == head_size &&
-            static_cast<std::size_t>(key_cache.stride(2)) == head_size &&
-            static_cast<std::size_t>(value_cache.stride(2)) == head_size &&
-            (key.stride(0) % 16) == 0 && (value.stride(0) % 16) == 0 &&
-            (key_cache.stride(0) % 16) == 0 &&
-            (key_cache.stride(1) % 16) == 0 &&
-            (value_cache.stride(0) % 16) == 0 &&
-            (value_cache.stride(1) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(key.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(value.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(key_cache.data()) % 16) == 0 &&
-            (reinterpret_cast<std::uintptr_t>(value_cache.data()) % 16) == 0;
-        if (nt_ok) {
-          return false;
-        }
+    using Provider =
+        ::infini::ops::Operator<ReshapeAndCacheFlash, Backend::kDeviceType, 9>;
+    if constexpr (std::is_base_of_v<ReshapeAndCacheFlash, Provider>) {
+      if (config.implementation_index() == Config::kAutomaticImplementation) {
+        return !Provider::supports(key, value, slots, k_scale, v_scale, mode,
+                                   key_cache, value_cache);
       }
     }
     return true;

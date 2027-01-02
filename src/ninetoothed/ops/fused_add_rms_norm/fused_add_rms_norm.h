@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <stdexcept>
 
 #include "base/fused_add_rms_norm.h"
+#include "common/operator_check.h"
 #include "data_type.h"
 #include "fused_add_rms_norm/infini_ops_ninetoothed_fused_add_rms_norm.h"
 #include "ninetoothed/tensor.h"
@@ -93,7 +93,8 @@ class NineToothedFusedAddRmsNormImpl : public FusedAddRmsNorm {
         NineToothedTensor{&width, nullptr, nullptr},
         ninetoothed::DataTypeIndex(input.dtype()), bucket);
     if (rc != 0)
-      throw std::runtime_error("NineToothed fused_add_rms_norm launch failed");
+      return INFINI_OPS_FAILURE("NineToothed `FusedAddRmsNorm` launch failed",
+                                rc);
   }
 };
 

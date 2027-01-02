@@ -3,11 +3,12 @@
 
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
 
 #include "add/infini_ops_ninetoothed_add.h"
 #include "base/add.h"
+#include "common/operator_check.h"
 #include "data_type.h"
+#include "ninetoothed/dispatch_policy.h"
 #include "ninetoothed/tensor.h"
 #ifdef WITH_METAX
 #include "add/infini_ops_ninetoothed_add_rows.h"
@@ -99,10 +100,8 @@ class NineToothedAddImpl : public Add {
     double factor = alpha;
     int rc;
 #ifdef WITH_METAX
-    // The flat broadcast kernel is faster for small batches.
-    constexpr Tensor::Size kMinTiledRows = 64;
-    if (input.device().type() == Device::Type::kMetax && mode == kRow &&
-        size >= kMinTiledRows * rhs_size) {
+    if (mode == kRow &&
+        ninetoothed::UseRowTiles(input.device().type(), size / rhs_size)) {
       std::uint64_t shape[] = {size / rhs_size, rhs_size};
       std::uint64_t row[] = {1, rhs_size};
       std::int64_t strides[] = {static_cast<std::int64_t>(rhs_size), 1};
@@ -126,7 +125,8 @@ class NineToothedAddImpl : public Add {
           NineToothedTensor{&factor, nullptr, nullptr}, view(out, size),
           ninetoothed::DataTypeIndex(out.dtype()), mode);
     }
-    if (rc != 0) throw std::runtime_error("NineToothed add launch failed");
+    if (rc != 0)
+      return INFINI_OPS_FAILURE("NineToothed `Add` launch failed", rc);
   }
 };
 

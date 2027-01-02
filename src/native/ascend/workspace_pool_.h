@@ -6,8 +6,8 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -149,11 +149,15 @@ class WorkspacePool {
     const auto fallback = aclrtMalloc(&buf, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
     if (fallback == ACL_SUCCESS && buf != nullptr) return buf;
 
-    std::fprintf(stderr,
-                 "[InfiniOps] Ascend workspace allocation failed for %" PRIu64
-                 " bytes (huge first: %d, normal only: %d)\n",
-                 bytes, preferred, fallback);
-    std::abort();
+    std::fprintf(
+        stderr,
+        "%s:%d: %s: error: Ascend workspace allocation failed for %" PRIu64
+        " bytes (huge first: %d, normal only: %d)\n",
+        __FILE__, __LINE__, __func__, bytes, preferred, fallback);
+    // Ensure returns a reference. Neither a null nor an undersized arena
+    // can safely be returned to callers after both allocations fail.
+    assert(false && "Ascend workspace allocation failed.");
+    std::terminate();
   }
 
   static uint64_t NextCapacity(uint64_t current, uint64_t needed) {
